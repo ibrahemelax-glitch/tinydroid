@@ -313,7 +313,7 @@ def notices(S, out):
     # (many classes come from modules and JAR files that are not there themselves any more)
     left = set(os.listdir(os.path.join(out, 'apex'))) | {j.split('/')[1] for j in JARS if j.startswith('apex/')}; listed = set()
     def here(f):
-        m = re.fullmatch(r'/system/apex/(com\.android\.[a-z.]+?)(\.debug|\.release)?\.c?apex', f)
+        m = re.fullmatch(r'/system/apex/(com\.android\.[a-z0-9.]+?)(\.debug|\.release)?\.c?apex', f)
         if m: listed.add(m[1]); return m[1] in left
         return f[1:] in JARS or os.path.lexists(os.path.join(out, f[1:].replace('/bootstrap/', '/')))
     p = os.path.join(S, 'NOTICE.txt')
