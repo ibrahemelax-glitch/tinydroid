@@ -866,7 +866,7 @@ mod t {
     #[test]
     fn properties() {
         let Ok(p) = std::env::var("TINYDROID_SYS") else { return };
-        uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt66l.dat").unwrap().into_boxed_slice()));
+        uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt68l.dat").unwrap().into_boxed_slice()));
         assert_eq!(m("\\p{Lu}\\p{L}*", "der Weg"), Some(vec![4, 7]));
         let t = "$A_a1 +\u{e9}\u{431}\u{995}\u{5b57}\u{1f600}\u{301}";
         for (p, v) in [("Punct", "_"), ("IsPunctuation", "_"), ("Lu", "A"), ("gc=Lu", "A"), ("IsUppercase_Letter", "A"), ("Alpha", "Aa\u{e9}\u{431}\u{995}\u{5b57}"), ("IsBengali", "\u{995}"), ("InBengali", "\u{995}"), ("sc=Beng", "\u{995}"), ("script=cyrillic", "\u{431}"), ("blk=Cyrillic", "\u{431}"), ("InLatin-1Supplement", "\u{e9}"), ("IsHan", "\u{5b57}"),
@@ -884,7 +884,7 @@ mod t {
     #[test]
     fn patterns() {
         let (Ok(f), Ok(p)) = (std::env::var("TINYDROID_PATTERNS"), std::env::var("TINYDROID_SYS")) else { return };
-        uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt66l.dat").unwrap().into_boxed_slice()));
+        uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt68l.dat").unwrap().into_boxed_slice()));
         let f = std::fs::read_to_string(f).unwrap();
         let units = |h: &str| -> Vec<u16> { (0..h.len() / 4).map(|i| u16::from_str_radix(&h[i * 4..i * 4 + 4], 16).unwrap().swap_bytes()).collect() };
         let all = units(f.lines().last().unwrap().trim_start_matches("=\t"));

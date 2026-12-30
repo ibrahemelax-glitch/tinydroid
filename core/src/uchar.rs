@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn characters() {
         let Ok(p) = std::env::var("TINYDROID_SYS") else { return };
-        open(Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/icudt66l.dat")).unwrap().into_boxed_slice())).unwrap();
+        open(Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/icudt68l.dat")).unwrap().into_boxed_slice())).unwrap();
         // the short table for the first characters says the same as the big one
         for c in 0..128 { let k = ICU.get().unwrap().kinds.get(c) as u8 & 31; assert_eq!(kind(c), if k > 16 { k + 1 } else { k }, "{c}"); }
         for (c, k) in [('Ä', 1), ('ß', 2), ('ǅ', 3), ('ʰ', 4), ('字', 5), ('\u{301}', 6), ('٣', 9), ('Ⅷ', 10), ('½', 11), ('\u{2028}', 13), ('\u{200d}', 16), ('–', 20), ('€', 26), ('😀', 28), ('«', 29), ('»', 30)] { assert_eq!(kind(c as u32), k, "{c}"); }
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn scripts() {
         let Ok(p) = std::env::var("TINYDROID_SYS") else { return };
-        open(Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/icudt66l.dat")).unwrap().into_boxed_slice()));
+        open(Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/icudt68l.dat")).unwrap().into_boxed_slice()));
         assert_eq!(['a', 'я', 'ب', 'क', '1', '\u{301}', 'ー', '漢', '한', '\u{951}'].map(|c| script(c as u32)), [*b"Latn", *b"Cyrl", *b"Arab", *b"Deva", COMMON, INHERITED, COMMON, *b"Hani", *b"Hang", INHERITED]);
         assert_eq!((order(0x301), order(0x323), order(0x94d), order(0x651), order('a' as u32), order(0xe48)), (230, 220, 9, 33, 0, 107));
         assert_eq!((split('é' as u32), split('ế' as u32), split(0x958), split('한' as u32), split(0x212b), split('x' as u32)), (Some(('e' as u32, 0x301)), Some(('ê' as u32, 0x301)), Some((0x915, 0x93c)), Some(('하' as u32, 0x11ab)), Some(('Å' as u32, 0)), None));

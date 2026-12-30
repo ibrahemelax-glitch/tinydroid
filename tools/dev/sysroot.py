@@ -1,15 +1,35 @@
 #!/usr/bin/env python3
 """sysroot.py <package.zip> <folder>: takes out of Google's system image package what tools/mkimage.py needs. The package is
-https://dl.google.com/android/repository/sys-img/aosp_atd/arm64-v8a-30_r02.zip (450 MB), in the SDK manager system-images;android-30;aosp_atd;arm64-v8a.
+https://dl.google.com/android/repository/sys-img/aosp_atd/arm64-v8a-32_r01.zip (508 MB), in the SDK manager system-images;android-32;aosp_atd;arm64-v8a.
 
-The image in it is a disk: a GPT, a partition with others in it (liblp of AOSP, "super"), and one of those is ext4 with /system. The modules of Android (APEX) are
-ZIP files there with an ext4 of their own. debugfs (package e2fsprogs) reads both without a mount and without root. For a while this takes 1 GB beside the folder.
+The image in it is a disk: a GPT, a partition with others in it (liblp of AOSP, "super"), and one of those is ext4 with /system. The modules of Android (APEX/CAPEX) are
+ZIP files there with an ext4 of their own (a .capex wraps original_apex). debugfs (package e2fsprogs) reads both without a mount and without root. For a while this takes 1 GB beside the folder.
 The texts about licences that come with the system and with each module are kept: mkimage.py puts those that matter into the image."""
 import os, re, shutil, struct, subprocess, sys, zipfile
 
 WANT = ['build.prop', 'apex', 'bin/linker64', 'etc/fonts.xml', 'etc/security', 'fonts', 'framework', 'lib64', 'usr/share/zoneinfo']
-MODULES = ['com.android.' + m for m in 'art conscrypt i18n media mediaprovider os.statsd permission runtime sdkext tethering tzdata wifi'.split()]
+MODULES = ['com.android.' + m for m in 'appsearch art conscrypt i18n ipsec media mediaprovider os.statsd permission runtime scheduling sdkext tethering tzdata wifi'.split()]
 at = lambda f, b, o=0: struct.unpack_from('<' + f, b, o)
+
+def varint(b, i):
+    v = s = 0
+    while True:
+        c = b[i]; i += 1; v |= (c & 127) << s; s += 7
+        if c < 128: return v, i
+
+def apex_name(m):
+    i = 0
+    while i < len(m):
+        tag, i = varint(m, i); num, wire = tag >> 3, tag & 7
+        if wire == 0: _, i = varint(m, i)
+        elif wire == 1: i += 8
+        elif wire == 2:
+            n, i = varint(m, i)
+            if num == 1: return m[i:i + n].decode()
+            i += n
+        elif wire == 5: i += 4
+        else: sys.exit('bad apex_manifest.pb')
+    sys.exit('no name in apex_manifest.pb')
 
 class Disk:
     """The image as it comes out of the ZIP: only forward"""
@@ -64,13 +84,28 @@ def main():
         for w in WANT: dump(tmp + '/system.img', '/system/' + w, os.path.dirname(f'{tmp}/x/system/{w}'))
         os.remove(tmp + '/system.img'); os.makedirs(tmp + '/x/apex')
         for a in sorted(os.listdir(tmp + '/x/system/apex')):
-            p = f'{tmp}/x/system/apex/{a}'
-            with zipfile.ZipFile(p) as i:
-                # the first field of the manifest is the name
-                m = i.read('apex_manifest.pb'); name = m[2:2 + m[1]].decode()
-                if name not in MODULES: continue
-                i.extract('apex_payload.img', tmp); dump(tmp + '/apex_payload.img', '/', f'{tmp}/x/apex/{name}')
-                if 'assets/NOTICE.html.gz' in i.namelist(): open(f'{tmp}/x/apex/{name}/NOTICE.html.gz', 'wb').write(i.read('assets/NOTICE.html.gz'))
+            p = f'{tmp}/x/system/apex/{a}'; orig = None
+            try:
+                with zipfile.ZipFile(p) as outer:
+                    if 'original_apex' in outer.namelist():
+                        orig = os.path.join(tmp, 'original_apex')
+                        with outer.open('original_apex') as src, open(orig, 'wb') as dst: shutil.copyfileobj(src, dst)
+                        inner_ctx = zipfile.ZipFile(orig)
+                    else:
+                        inner_ctx = None
+                    try:
+                        i = inner_ctx if inner_ctx is not None else outer
+                        name = apex_name(i.read('apex_manifest.pb'))
+                        if name not in MODULES: continue
+                        pay = i.extract('apex_payload.img', tmp)
+                        dump(pay, '/', f'{tmp}/x/apex/{name}')
+                        os.remove(pay)
+                        if 'assets/NOTICE.html.gz' in i.namelist():
+                            with open(f'{tmp}/x/apex/{name}/NOTICE.html.gz', 'wb') as o: o.write(i.read('assets/NOTICE.html.gz'))
+                    finally:
+                        if inner_ctx is not None: inner_ctx.close()
+            finally:
+                if orig and os.path.exists(orig): os.remove(orig)
             print('module', name)
         shutil.rmtree(tmp + '/x/system/apex')
         with z.open('arm64-v8a/NOTICE.txt') as i, open(tmp + '/x/NOTICE.txt', 'wb') as o: shutil.copyfileobj(i, o)

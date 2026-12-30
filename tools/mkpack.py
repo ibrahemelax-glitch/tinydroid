@@ -15,7 +15,7 @@ B = 32 << 10
 src, own, idx, out = sys.argv[1:5]
 rest = sys.argv[5:]; known = None
 if rest[:1] == ['--known']: known = rest[1]; rest = rest[2:]
-COLD = ('classes3.dex', 'classes4.dex', 'classes5.dex', 'classes6.dex', 'world66l.dat', 'words.arsc')
+COLD = ('classes3.dex', 'classes4.dex', 'classes5.dex', 'classes6.dex', 'world68l.dat', 'words.arsc')
 ent = []
 for r, ds, fs in os.walk(src):
     for f in fs + [d for d in ds if os.path.islink(os.path.join(r, d))]:

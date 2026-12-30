@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a Tinydroid system image from an AOSP 11 system tree.
+"""Build a Tinydroid system image from an AOSP 12L (API 32) system tree.
 
   mkimage.py <sysroot> <out dir> --d8 path/to/d8.jar [--profile file] [--locales en,in] [--density 320] [--width 480] [--certs folder]
   mkimage.py --certs <image> [folder]      only add the root certificates that are missing to an image
@@ -7,7 +7,7 @@
   mkimage.py --world <image> [sysroot]     only add ICU's data of all other languages to an image; without a sysroot: say so if it is missing
 
 What it does, and why it makes the system small:
-  * the platform code of 20 files becomes one set of DEX files, and within
+  * the platform code of 25 files becomes one set of DEX files, and within
     each the strings and the code that starts need sit next to each other
     (arrange.py). With --profile, a file that the script command `profile`
     of a development build has written, so do the classes that ran
@@ -20,13 +20,17 @@ licences of what is in it.
 """
 import sys, os, struct, zipfile, subprocess, shutil, re, zlib, base64, hashlib, gzip, html
 
-JARS = ["apex/com.android.art/javalib/" + j for j in ("core-oj.jar", "core-libart.jar", "core-icu4j.jar", "okhttp.jar", "bouncycastle.jar", "apache-xml.jar")] + \
-       ["system/framework/" + j for j in ("ext.jar", "framework.jar", "telephony-common.jar", "voip-common.jar", "ims-common.jar", "framework-atb-backward-compatibility.jar")] + \
-       ["apex/com.android.conscrypt/javalib/conscrypt.jar", "apex/com.android.media/javalib/updatable-media.jar", "apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar",
-        "apex/com.android.os.statsd/javalib/framework-statsd.jar", "apex/com.android.permission/javalib/framework-permission.jar", "apex/com.android.sdkext/javalib/framework-sdkextensions.jar",
-        "apex/com.android.wifi/javalib/framework-wifi.jar", "apex/com.android.tethering/javalib/framework-tethering.jar"]
-FONTS = ["Roboto-%s.ttf" % s for s in ("Regular", "Bold", "Medium", "Light", "Thin", "Black", "Italic", "BoldItalic", "MediumItalic", "LightItalic", "ThinItalic", "BlackItalic")] + \
-        ["DroidSansMono.ttf", "NotoSansSymbols-Regular-Subsetted.ttf", "NotoSerif-Regular.ttf", "NotoSerif-Bold.ttf", "NotoSerif-Italic.ttf", "NotoSerif-BoldItalic.ttf"]
+JARS = ["apex/com.android.art/javalib/" + j for j in ("core-oj.jar", "core-libart.jar", "okhttp.jar", "bouncycastle.jar", "apache-xml.jar")] + \
+       ["system/framework/" + j for j in ("ext.jar", "framework.jar", "framework-graphics.jar", "telephony-common.jar", "voip-common.jar", "ims-common.jar")] + \
+       ["apex/com.android.i18n/javalib/core-icu4j.jar", "apex/com.android.conscrypt/javalib/conscrypt.jar", "apex/com.android.media/javalib/updatable-media.jar",
+        "apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar", "apex/com.android.os.statsd/javalib/framework-statsd.jar",
+        "apex/com.android.permission/javalib/framework-permission.jar", "apex/com.android.permission/javalib/framework-permission-s.jar",
+        "apex/com.android.sdkext/javalib/framework-sdkextensions.jar", "apex/com.android.wifi/javalib/framework-wifi.jar",
+        "apex/com.android.tethering/javalib/framework-connectivity.jar", "apex/com.android.tethering/javalib/framework-tethering.jar",
+        "apex/com.android.appsearch/javalib/framework-appsearch.jar", "apex/com.android.ipsec/javalib/android.net.ipsec.ike.jar",
+        "apex/com.android.scheduling/javalib/framework-scheduling.jar"]
+FONTS = ["Roboto-Regular.ttf", "RobotoStatic-Regular.ttf", "DroidSansMono.ttf", "NotoSansSymbols-Regular-Subsetted.ttf",
+         "NotoSerif-Regular.ttf", "NotoSerif-Bold.ttf", "NotoSerif-Italic.ttf", "NotoSerif-BoldItalic.ttf"]
 
 SONAMES = [(b'libssl.so', b'libss1.so'), (b'libcrypto.so', b'libcrypt0.so')]
 
@@ -309,7 +313,7 @@ def notices(S, out):
     # (many classes come from modules and JAR files that are not there themselves any more)
     left = set(os.listdir(os.path.join(out, 'apex'))) | {j.split('/')[1] for j in JARS if j.startswith('apex/')}; listed = set()
     def here(f):
-        m = re.fullmatch(r'/system/apex/(com\.android\.[a-z.]+?)(\.debug|\.release)?\.apex', f)
+        m = re.fullmatch(r'/system/apex/(com\.android\.[a-z.]+?)(\.debug|\.release)?\.c?apex', f)
         if m: listed.add(m[1]); return m[1] in left
         return f[1:] in JARS or os.path.lexists(os.path.join(out, f[1:].replace('/bootstrap/', '/')))
     p = os.path.join(S, 'NOTICE.txt')
@@ -343,7 +347,7 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(P('system/framework')); os.makedirs(P('system/fonts')); os.makedirs(P('system/etc'))
     print('platform code'); env = {k: v for k, v in os.environ.items() if not k.endswith('JAVA_OPTIONS') and k != 'JAVA_TOOL_OPTIONS'}
-    r = subprocess.run(['java', '-Xmx5g', '-cp', opt['d8'], 'com.android.tools.r8.D8', '--release', '--min-api', '30', '--android-platform-build', '--no-desugaring', *(['--startup-profile', opt['profile']] if 'profile' in opt else []), '--output', P('system/framework')] + [os.path.join(S, j) for j in JARS], capture_output=True, text=True, env=env)
+    r = subprocess.run(['java', '-Xmx5g', '-cp', opt['d8'], 'com.android.tools.r8.D8', '--release', '--min-api', '32', '--android-platform-build', '--no-desugaring', *(['--startup-profile', opt['profile']] if 'profile' in opt else []), '--output', P('system/framework')] + [os.path.join(S, j) for j in JARS], capture_output=True, text=True, env=env)
     if r.returncode: sys.exit(r.stderr)
     print('  ' + ', '.join(f'{f} {os.path.getsize(P("system/framework", f)) >> 10} KiB' for f in sorted(os.listdir(P('system/framework')))))
     subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'arrange.py'), out], check=True)
@@ -371,7 +375,7 @@ def main():
     print('  %d fonts, %d KiB' % (len(FONTS), sum(os.path.getsize(P('system/fonts', f)) for f in FONTS) >> 10))
     # small things apps look at, code that was part of the platform once, time zones, trust store and the native C library
     for rel in ('system/build.prop', 'system/framework/org.apache.http.legacy.jar'): shutil.copy(os.path.join(S, rel), P(rel))
-    for d in ('apex/com.android.tzdata/etc', 'apex/com.android.conscrypt/cacerts', 'system/etc/security', 'system/usr/share/zoneinfo', 'apex/com.android.runtime/bin', 'apex/com.android.runtime/lib64/bionic'):
+    for d in ('apex/com.android.tzdata/etc', 'system/etc/security', 'system/usr/share/zoneinfo', 'apex/com.android.runtime/bin', 'apex/com.android.runtime/lib64/bionic'):
         s = os.path.join(S, d)
         if os.path.isdir(s): shutil.copytree(s, P(d), symlinks=True, dirs_exist_ok=True)
     add_certs(P('system/etc/security/cacerts'), opt.get('certs', MOZILLA))

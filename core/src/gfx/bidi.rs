@@ -153,7 +153,7 @@ pub fn parts(c: &[u32], base: Base) -> Vec<(usize, usize, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn known() -> bool { std::env::var("TINYDROID_SYS").map_or(false, |p| { uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt66l.dat").unwrap().into_boxed_slice())); true }) }
+    fn known() -> bool { std::env::var("TINYDROID_SYS").map_or(false, |p| { uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt68l.dat").unwrap().into_boxed_slice())); true }) }
     /// Needs a system image: TINYDROID_SYS=<image>
     #[test]
     fn directions() {

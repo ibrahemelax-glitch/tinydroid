@@ -358,7 +358,7 @@ mod tests {
     /// Needs a system image: TINYDROID_SYS=<image>
     fn rules(n: &str) -> Option<Rules> {
         let p = std::env::var("TINYDROID_SYS").ok()?;
-        let d: &'static [u8] = Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt66l.dat").unwrap().into_boxed_slice());
+        let d: &'static [u8] = Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt68l.dat").unwrap().into_boxed_slice());
         Some(Rules::open(crate::natives::bundle::item(d, &format!("brkitr/{n}.brk")).unwrap()).unwrap())
     }
     fn u(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn widths() {
         let Ok(p) = std::env::var("TINYDROID_SYS") else { return };
-        crate::uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt66l.dat").unwrap().into_boxed_slice())).unwrap();
+        crate::uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt68l.dat").unwrap().into_boxed_slice())).unwrap();
         for (c, w) in [('a', 4), ('§', 1), ('é', 1), ('ﾊ', 2), ('Ａ', 3), ('漢', 5), ('한', 5), ('ب', 0), ('😀', 5)] { assert_eq!(crate::uchar::wide(c as u32), w, "{c}"); }
     }
     #[test]
@@ -436,7 +436,7 @@ mod tests {
     #[test]
     fn spaceless() {
         let (Ok(p), Ok(l)) = (std::env::var("TINYDROID_SYS"), std::env::var("TINYDROID_WORDS")) else { return };
-        let map = |n: &str| -> &'static [u8] { Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}66l.dat")).unwrap().into_boxed_slice()) };
+        let map = |n: &str| -> &'static [u8] { Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}68l.dat")).unwrap().into_boxed_slice()) };
         let (first, world) = (map("icudt"), map("world"));
         crate::uchar::open(first).unwrap();
         let r = Rules::open(crate::natives::bundle::item(first, "brkitr/line.brk").unwrap());

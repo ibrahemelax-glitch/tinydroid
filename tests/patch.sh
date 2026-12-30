@@ -1,7 +1,7 @@
 #!/bin/bash
 # patch.sh [binary]: an app keeps its translated code (core/src/dj/kept.rs), and at the next start another version of a module that it loads later is there, or a patch whose class takes
 # the place of one of its own: the fields lie elsewhere then, though the files that the app came with are the same
-cd "$(dirname "$0")/.."; . tools/dev/env.sh; B=${1:-$BIN}; D=$(mktemp -d); ok=0; bad=0; T=tests/patch; A=target/patch.apk; P=$TOOLS/android-11/android.jar
+cd "$(dirname "$0")/.."; . tools/dev/env.sh; B=${1:-$BIN}; D=$(mktemp -d); ok=0; bad=0; T=tests/patch; A=target/patch.apk; P=$TOOLS/android-12L/android.jar
 make() {
     local p; mkdir -p $D/p/assets; cp -r $T/AndroidManifest.xml $T/src $D/p/
     for p in module1 module2 fix parent grandparent; do

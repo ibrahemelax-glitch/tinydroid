@@ -233,7 +233,7 @@ mod tests {
     /// Needs a system image: TINYDROID_SYS=<image>
     fn data() -> Option<Data> {
         let p = std::env::var("TINYDROID_SYS").ok()?;
-        let of = |n: &str| -> Option<&'static [u8]> { Some(Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}66l.dat")).ok()?.into_boxed_slice())) };
+        let of = |n: &str| -> Option<&'static [u8]> { Some(Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}68l.dat")).ok()?.into_boxed_slice())) };
         let first = of("icudt").unwrap();
         uchar::open(first);
         Some(Data::of(first, of("world")))

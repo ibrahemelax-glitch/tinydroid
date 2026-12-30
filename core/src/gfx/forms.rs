@@ -956,7 +956,7 @@ mod tests {
     #[test]
     fn lines() {
         let (Ok(p), Ok(l)) = (std::env::var("TINYDROID_SYS"), std::env::var("TINYDROID_LINES")) else { return };
-        uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt66l.dat").unwrap().into_boxed_slice())).unwrap();
+        uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt68l.dat").unwrap().into_boxed_slice())).unwrap();
         let mut fonts: Vec<(String, Font)> = vec![];
         for l in std::fs::read_to_string(l).unwrap().lines() {
             let x: Vec<&str> = l.splitn(5, '\t').collect();

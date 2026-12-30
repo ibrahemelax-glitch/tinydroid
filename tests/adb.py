@@ -449,7 +449,7 @@ def tools(d):
     """What Android Studio, Gradle, Flutter and React Native send, word for word, and what they look for in the answers"""
     A = f'{DEV}/id.tinydroid.dev.Main'
     # Android Studio and Gradle (ddmlib): what device is it?
-    p = dict(re.findall(r'^\[(.*?)\]: \[(.*)\]$', d.out('getprop'), re.M)); d.eq('getprop', [p.get(k) for k in ('ro.build.version.sdk', 'ro.product.cpu.abi', 'ro.product.cpu.abilist', 'ro.build.version.codename', 'dev.bootcomplete', 'sys.boot_completed', 'ro.debuggable', 'ro.sf.lcd_density')], ['30', 'arm64-v8a', 'arm64-v8a', 'REL', '1', '1', '0', '320'])
+    p = dict(re.findall(r'^\[(.*?)\]: \[(.*)\]$', d.out('getprop'), re.M)); d.eq('getprop', [p.get(k) for k in ('ro.build.version.sdk', 'ro.product.cpu.abi', 'ro.product.cpu.abilist', 'ro.build.version.codename', 'dev.bootcomplete', 'sys.boot_completed', 'ro.debuggable', 'ro.sf.lcd_density')], ['32', 'arm64-v8a', 'arm64-v8a', 'REL', '1', '1', '0', '320'])
     d.eq('there is no SIM card, and no telephone', (p.get('gsm.sim.state') == 'READY', d.out('pm has-feature android.hardware.telephony').strip()), (False, 'false'))
     d.like('features', '^abb_exec$', d.a('features')[1]); d.says('users', 0, r'\A0\Z', 'shell', 'am get-current-user'); d.like('cmd -l', '^  package$', d.out('cmd -l'))
     # Run: a session, each step by a command of its own

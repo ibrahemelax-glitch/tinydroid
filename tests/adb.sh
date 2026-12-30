@@ -53,7 +53,7 @@ is "redirection" "one two" a shell 'cd /data/local/tmp; echo one > r.txt; echo t
 is "stdin" "$(seq 1 20000 | md5sum | cut -d' ' -f1)" bash -c "seq 1 20000 | $ADB -s localhost:$P shell md5sum | cut -d' ' -f1"
 is "glob" "/system/etc/fonts.xml" a shell 'echo /system/etc/fon*[l]'
 is "exec-out keeps bytes" "0a0d0a00ff" bash -c "$ADB -s localhost:$P exec-out \"printf '\\\\n\\\\r\\\\n\\\\000\\\\377'\" | od -An -tx1 | tr -d ' \n'"
-is "getprop" "30" a shell getprop ro.build.version.sdk
+is "getprop" "32" a shell getprop ro.build.version.sdk
 is "boot completed" "1" a shell getprop sys.boot_completed
 like "getprop lists" "\[ro.product.model\]: \[Tinydroid\]" a shell getprop
 like "id" "^uid=2000\(shell\)" a shell id

@@ -1,0 +1,356 @@
+name: api32-phase1
+on:
+  workflow_dispatch:
+  push:
+    branches: [api32]
+    paths:
+      - 'tools/**'
+      - 'core/src/**'
+      - 'java/build.sh'
+      - 'tests/**'
+      - '.github/workflows/api32-phase1.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api32-phase1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  phase1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OUT: ${{ runner.temp }}/phase1-out
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          echo "TOOLS=$HOME/tinydroid-tools" >> "$GITHUB_ENV"
+          mkdir -p "$OUT"
+          APT="sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20"
+          $APT update -q
+          $APT install -yq clang lld curl unzip python3 openjdk-17-jdk-headless e2fsprogs zip ca-certificates
+          java -version
+          javac -version
+          rustc --version
+          cargo --version
+
+      - name: Run tools/dev/setup.sh -y (API 32 image build + fwstubs.jar)
+        run: |
+          set -euo pipefail
+          bash tools/dev/setup.sh -y 2>&1 | tee "$OUT/setup-log.txt"
+
+      - name: Verify mkimage.py --mend on API 32 image
+        run: |
+          set -euo pipefail
+          python3 -B tools/mkimage.py --mend image "$TOOLS/android-12L/android.jar" 2>&1 | tee "$OUT/mend-log.txt"
+          ls -la image/system/framework/framework-res.apk >> "$OUT/mend-log.txt"
+
+      - name: Inspect built image, NOTICE.txt (.capex), fonts.xml, ICU 68.2 & fwstubs.jar
+        run: |
+          set -euo pipefail
+          python3 - "$OUT" "$TOOLS" <<'PY'
+          import os, re, struct, sys, zipfile
+
+          out_dir, tools_dir = sys.argv[1], sys.argv[2]
+          img = "image"
+
+          def write(name, text):
+              with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
+                  f.write(text)
+
+          # 1. Image layout
+          files = []
+          symlinks = []
+          total = 0
+          for r, ds, fs in os.walk(img):
+              for name in sorted(ds + fs):
+                  p = os.path.join(r, name)
+                  rel = os.path.relpath(p, img)
+                  if os.path.islink(p):
+                      symlinks.append((rel, os.readlink(p)))
+                  elif os.path.isfile(p):
+                      sz = os.path.getsize(p)
+                      total += sz
+                      files.append((rel, sz))
+          files.sort()
+          symlinks.sort()
+          layout = [
+              f"Total regular files: {len(files)}, symlinks: {len(symlinks)}, size: {total >> 20} MiB ({total} B)",
+              f"DEX files: {[(p, s >> 10) for p, s in files if p.startswith('system/framework/classes')]}",
+              f"Fonts ({sum(1 for p, _ in files if p.startswith('system/fonts/'))}): {[os.path.basename(p) for p, _ in files if p.startswith('system/fonts/')]}",
+              f"cacerts count: {sum(1 for p, _ in files if p.startswith('system/etc/security/cacerts/'))}",
+              f"conscrypt/cacerts exists: {os.path.exists(os.path.join(img, 'apex/com.android.conscrypt/cacerts'))}",
+              f"conscrypt/lib64: {sorted(os.listdir(os.path.join(img, 'apex/com.android.conscrypt/lib64')))}",
+              f"i18n/etc/icu: {[(f, os.path.getsize(os.path.join(img, 'apex/com.android.i18n/etc/icu', f))) for f in sorted(os.listdir(os.path.join(img, 'apex/com.android.i18n/etc/icu')))]}",
+              f"tzdata/etc/icu: {sorted(os.listdir(os.path.join(img, 'apex/com.android.tzdata/etc/icu')))}",
+              f"apex dirs: {sorted(os.listdir(os.path.join(img, 'apex')))}",
+              f"symlinks ({len(symlinks)}): {symlinks}",
+              "",
+              "=== fonts.xml Roboto check ===",
+          ]
+          fxml = open(os.path.join(img, "system/etc/fonts.xml"), encoding="utf-8").read()
+          layout.append(f"fonts.xml size: {len(fxml)} B, <axis> tags: {fxml.count('<axis ')}")
+          layout.append(f"Roboto-Regular.ttf refs: {fxml.count('Roboto-Regular.ttf')}, RobotoStatic-Regular.ttf refs: {fxml.count('RobotoStatic-Regular.ttf')}")
+          for m in re.finditer(r'<family\s+name="sans-serif">.*?</family>', fxml, re.S):
+              layout.append(m.group(0)[:2000])
+          with zipfile.ZipFile(os.path.join(tools_dir, "fwstubs.jar")) as z:
+              fw_entries = len(z.namelist())
+          layout.append(f"\nfwstubs.jar entries: {fw_entries}")
+          write("image-layout.txt", "\n".join(layout) + "\n")
+
+          # Assert key invariants
+          assert os.path.isfile(os.path.join(img, "apex/com.android.i18n/etc/icu/icudt68l.dat")), "missing icudt68l.dat"
+          assert os.path.isfile(os.path.join(img, "apex/com.android.i18n/etc/icu/world68l.dat")), "missing world68l.dat"
+          assert os.path.isfile(os.path.join(img, "system/fonts/Roboto-Regular.ttf")), "missing Roboto-Regular.ttf"
+          assert os.path.isfile(os.path.join(img, "system/fonts/RobotoStatic-Regular.ttf")), "missing RobotoStatic-Regular.ttf"
+          assert not os.path.exists(os.path.join(img, "apex/com.android.conscrypt/cacerts")), "unexpected conscrypt/cacerts"
+          assert sum(1 for p, _ in files if p.startswith("system/etc/security/cacerts/")) >= 129, "fewer than 129 cacerts"
+          assert fw_entries > 20000, f"unexpectedly small fwstubs.jar: {fw_entries}"
+          assert "<axis " in fxml, "fonts.xml lost <axis> tags"
+
+          # 2. NOTICE.txt verification (.capex + .apex)
+          ntxt = open(os.path.join(img, "NOTICE.txt"), encoding="utf-8", errors="replace").read()
+          apex_refs = sorted(set(re.findall(r"/system/apex/[^\s:]+\.apex", ntxt)))
+          capex_refs = sorted(set(re.findall(r"/system/apex/[^\s:]+\.capex", ntxt)))
+          fallback_mods = sorted(set(re.findall(r"^the module (com\.android\.[a-z0-9.]+)$", ntxt, re.M)))
+          expected_kept_capex = sorted([
+              "/system/apex/com.android.art.capex",
+              "/system/apex/com.android.ipsec.capex",
+              "/system/apex/com.android.media.capex",
+              "/system/apex/com.android.mediaprovider.capex",
+              "/system/apex/com.android.permission.capex",
+              "/system/apex/com.android.tethering.capex",
+              "/system/apex/com.android.wifi.capex",
+          ])
+          expected_kept_apex = sorted([
+              "/system/apex/com.android.appsearch.apex",
+              "/system/apex/com.android.conscrypt.apex",
+              "/system/apex/com.android.i18n.apex",
+              "/system/apex/com.android.os.statsd.apex",
+              "/system/apex/com.android.runtime.apex",
+              "/system/apex/com.android.scheduling.apex",
+              "/system/apex/com.android.sdkext.apex",
+              "/system/apex/com.android.tzdata.apex",
+          ])
+          # Also check regex against all 23 filenames from API 32
+          import importlib.util
+          sys.path.insert(0, "tools")
+          notice_lines = [
+              f"image/NOTICE.txt size: {len(ntxt) >> 10} KiB ({len(ntxt)} B)",
+              f".apex refs ({len(apex_refs)}): {apex_refs}",
+              f".capex refs ({len(capex_refs)}): {capex_refs}",
+              f"fallback NOTICE.html.gz modules ({len(fallback_mods)}): {fallback_mods}",
+              f"missing expected kept .capex: {sorted(set(expected_kept_capex) - set(capex_refs))}",
+              f"missing expected kept .apex: {sorted(set(expected_kept_apex) - set(apex_refs))}",
+          ]
+          # Verify mkimage.py regex directly matches all 13 .capex + 10 .apex names
+          mk_src = open("tools/mkimage.py", encoding="utf-8").read()
+          m_rx = re.search(r"re\.fullmatch\(r'([^']+)'", mk_src)
+          assert m_rx, "could not find notices regex in tools/mkimage.py"
+          rx = re.compile(m_rx.group(1))
+          all_23 = [
+              "/system/apex/com.android.adbd.capex", "/system/apex/com.android.apex.cts.shim.apex",
+              "/system/apex/com.android.appsearch.apex", "/system/apex/com.android.art.capex",
+              "/system/apex/com.android.cellbroadcast.capex", "/system/apex/com.android.conscrypt.apex",
+              "/system/apex/com.android.extservices.capex", "/system/apex/com.android.i18n.apex",
+              "/system/apex/com.android.ipsec.capex", "/system/apex/com.android.media.capex",
+              "/system/apex/com.android.media.swcodec.capex", "/system/apex/com.android.mediaprovider.capex",
+              "/system/apex/com.android.neuralnetworks.capex", "/system/apex/com.android.os.statsd.apex",
+              "/system/apex/com.android.permission.capex", "/system/apex/com.android.resolv.capex",
+              "/system/apex/com.android.runtime.apex", "/system/apex/com.android.scheduling.apex",
+              "/system/apex/com.android.sdkext.apex", "/system/apex/com.android.tethering.capex",
+              "/system/apex/com.android.tzdata.apex", "/system/apex/com.android.vndk.current.apex",
+              "/system/apex/com.android.wifi.capex",
+          ]
+          unmatched = [x for x in all_23 if not rx.fullmatch(x)]
+          notice_lines.append(f"regex={m_rx.group(1)!r}, unmatched out of 23={unmatched}")
+          write("notice-check.txt", "\n".join(notice_lines) + "\n")
+          assert not unmatched, f"notices regex missed: {unmatched}"
+          assert not (set(expected_kept_capex) - set(capex_refs)), f"missing kept .capex in NOTICE.txt: {set(expected_kept_capex) - set(capex_refs)}"
+
+          # 3. ICU 68.2 verification (TOC, sorted check, CLDR version from supplementalData.res)
+          def read_icu(path):
+              d = open(path, "rb").read()
+              hs = struct.unpack_from("<H", d, 0)[0]
+              n = struct.unpack_from("<I", d, hs)[0]
+              items = []
+              for i in range(n):
+                  no, do = struct.unpack_from("<II", d, hs + 4 + i * 8)
+                  nm = d[hs + no:d.index(0, hs + no)].decode()
+                  items.append((nm, hs + do))
+              return d, items
+
+          def read_res_string_by_key(res_bytes, target_key):
+              try:
+                  hs = struct.unpack_from("<H", res_bytes, 0)[0]
+                  body = res_bytes[hs:]
+                  fmt = res_bytes[12:16]
+                  root_res = struct.unpack_from("<I", body, 0)[0]
+                  def cstr(off):
+                      end = body.index(0, off)
+                      return body[off:end].decode("ascii", "replace")
+                  def res_type(r): return r >> 28
+                  def res_off(r): return (r & 0x0fffffff) * 4
+                  t = res_type(root_res)
+                  if t not in (2, 4, 5):
+                      return f"unexpected root_res={hex(root_res)} fmt={fmt}"
+                  o = res_off(root_res)
+                  if t == 2:
+                      cnt = struct.unpack_from("<H", body, o)[0]
+                      keys = [cstr(struct.unpack_from("<H", body, o + 2 + i * 2)[0]) for i in range(cnt)]
+                      vals_off = o + 2 + cnt * 2 + (2 if cnt % 2 == 0 else 0)
+                  else:
+                      cnt = struct.unpack_from("<I", body, o)[0]
+                      keys = [cstr(struct.unpack_from("<I", body, o + 4 + i * 4)[0]) for i in range(cnt)]
+                      vals_off = o + 4 + cnt * 4
+                  if target_key not in keys:
+                      return f"{target_key} not in top keys (fmt={fmt}, n={cnt})"
+                  vr = struct.unpack_from("<I", body, vals_off + keys.index(target_key) * 4)[0]
+                  if res_type(vr) == 0:
+                      so = res_off(vr)
+                      slen = struct.unpack_from("<I", body, so)[0]
+                      return body[so + 4:so + 4 + slen * 2].decode("utf-16le", "replace")
+                  if res_type(vr) == 6:
+                      so = (vr & 0x0fffffff) * 2
+                      first = struct.unpack_from("<H", body, so)[0]
+                      if first < 0xd800:
+                          end = so
+                          while struct.unpack_from("<H", body, end)[0] != 0:
+                              end += 2
+                          return body[so:end].decode("utf-16le", "replace")
+                      return f"string-v2 marker={hex(first)}"
+                  return f"vr={hex(vr)} type={res_type(vr)}"
+              except Exception as e:
+                  return f"parse_error: {e}"
+
+          icu_lines = []
+          for fn in ("icudt68l.dat", "world68l.dat"):
+              p = os.path.join(img, "apex/com.android.i18n/etc/icu", fn)
+              d, items = read_icu(p)
+              names = [nm.split("/", 1)[1] for nm, _ in items]
+              sorted_ok = names == sorted(names)
+              prefixes = sorted(set(nm.split("/", 1)[0] for nm, _ in items))
+              translit = [nm for nm in names if nm.startswith("translit/")]
+              icu_lines.append(f"{fn}: {len(d) >> 10} KiB, {len(items)} items, sorted={sorted_ok}, prefixes={prefixes}, translit={translit}")
+              assert sorted_ok, f"{fn} TOC not sorted!"
+              assert prefixes == ["icudt68l"], f"{fn} unexpected prefix: {prefixes}"
+              assert not translit, f"{fn} unexpectedly kept translit/: {translit}"
+              if fn == "icudt68l.dat":
+                  sup_idx = [i for i, nm in enumerate(names) if nm == "supplementalData.res"][0]
+                  start = items[sup_idx][1]
+                  end = items[sup_idx + 1][1] if sup_idx + 1 < len(items) else len(d)
+                  sup = d[start:end]
+                  cldr_ver = read_res_string_by_key(sup, "cldrVersion")
+                  # Also check raw UTF-16LE cldrVersion string / UDataInfo in case of ResB table16/table32 quirk
+                  if cldr_ver.startswith(("parse_error", "unexpected", "cldrVersion not")):
+                      idx = sup.find(b"cldrVersion\0")
+                      icu_lines.append(f"supplementalData cldrVersion literal offset={idx}")
+                  icu_lines.append(f"supplementalData.res ({len(sup)} B): cldrVersion={cldr_ver!r}, fmt={sup[12:16]}, fmtVer={list(sup[16:20])}, dataVer={list(sup[20:24])}")
+                  # Verify required core/src items exist
+                  req = ["nfc.nrm", "pnames.icu", "ubidi.icu", "ucase.icu", "ulayout.icu", "unames.icu", "uprops.icu", "coll/ucadata.icu", "brkitr/line.brk", "brkitr/char.brk", "region/en.res", "supplementalData.res"]
+                  miss = [r for r in req if r not in names]
+                  icu_lines.append(f"missing core/src required items in icudt68l.dat: {miss}")
+                  assert not miss, f"missing required ICU items: {miss}"
+          # Note java/icu/translit66l.dat status
+          icu_lines.append(f"repo java/icu/translit66l.dat size: {os.path.getsize('java/icu/translit66l.dat')} B (deferred to Phase 2/3)")
+          write("icu-check.txt", "\n".join(icu_lines) + "\n")
+          PY
+
+      - name: Check upstream AOSP 12L libcore tags for tools/licences.sh (non-fatal)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          timeout 30 git ls-remote --tags https://android.googlesource.com/platform/libcore 'refs/tags/android-12.1.0_r*' | head -n 40 > "$OUT/licences-check.txt" 2>&1 || echo "tag query failed" > "$OUT/licences-check.txt"
+          cat "$OUT/licences-check.txt"
+
+      - name: Cargo check (default, --no-default-features, and core --tests)
+        run: |
+          set -euo pipefail
+          {
+            echo "=== cargo check -p tinydroid ==="
+            cargo check -p tinydroid 2>&1
+            echo ""
+            echo "=== cargo check -p tinydroid --no-default-features ==="
+            cargo check -p tinydroid --no-default-features 2>&1
+            echo ""
+            echo "=== cargo check -p tinydroid-core --tests ==="
+            cargo check -p tinydroid-core --tests 2>&1
+          } | tee "$OUT/cargo-check.txt"
+
+      - name: Baseline javac check of java/**/*.java against real API 32 fwstubs.jar (non-fatal, Phase 3 baseline)
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/javac-out"
+          javac -nowarn -g:source,lines --release 8 \
+            -cp "$TOOLS/fwstubs.jar:$TOOLS/android-12L/android.jar" \
+            -d "$RUNNER_TEMP/javac-out" \
+            $(find java -name '*.java' | sort) > "$OUT/javac-errors.txt" 2>&1
+          rc=$?
+          echo "JAVAC_EXIT=$rc" >> "$OUT/javac-errors.txt"
+          python3 - "$OUT/javac-errors.txt" "$OUT/phase1-report.md" <<'PY'
+          import collections, os, re, sys
+          log_path, md_path = sys.argv[1], sys.argv[2]
+          txt = open(log_path, encoding="utf-8", errors="replace").read()
+          errs = re.findall(r"^(java/\S+\.java):(\d+): error: (.+)$", txt, re.M)
+          by_file = collections.Counter(f for f, _, _ in errs)
+          m_total = re.search(r"^(\d+) errors?$", txt, re.M)
+          total = int(m_total.group(1)) if m_total else len(errs)
+          out_dir = os.path.dirname(md_path)
+          md = [
+              "# Android 12L (API 32) Phase 1 Verification Report",
+              "",
+              f"- Commit: `{os.environ.get('GITHUB_SHA', 'unknown')}`",
+              f"- Workflow run: `{os.environ.get('GITHUB_SERVER_URL', '')}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}`",
+              f"- Baseline `javac` errors against real built `fwstubs.jar`: **{total}**",
+              "",
+              "## setup.sh (tail)",
+              "```text",
+              "\n".join(open(os.path.join(out_dir, "setup-log.txt"), encoding="utf-8", errors="replace").read().splitlines()[-30:]),
+              "```",
+              "",
+              "## mkimage.py --mend",
+              "```text",
+              open(os.path.join(out_dir, "mend-log.txt"), encoding="utf-8", errors="replace").read().strip(),
+              "```",
+              "",
+              "## NOTICE.txt (.capex) Check",
+              "```text",
+              open(os.path.join(out_dir, "notice-check.txt"), encoding="utf-8", errors="replace").read().strip(),
+              "```",
+              "",
+              "## ICU 68.2 Check",
+              "```text",
+              open(os.path.join(out_dir, "icu-check.txt"), encoding="utf-8", errors="replace").read().strip(),
+              "```",
+              "",
+              "## Image Layout (summary)",
+              "```text",
+              "\n".join(open(os.path.join(out_dir, "image-layout.txt"), encoding="utf-8", errors="replace").read().splitlines()[:20]),
+              "```",
+              "",
+              "## javac Errors by File (Phase 3 Baseline)",
+              "| File | Errors |",
+              "|---|---|",
+          ]
+          for f, c in by_file.most_common():
+              md.append(f"| `{f}` | {c} |")
+          open(md_path, "w", encoding="utf-8").write("\n".join(md) + "\n")
+          PY
+          if [ -f "$OUT/phase1-report.md" ]; then
+            cat "$OUT/phase1-report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
+
+      - name: Upload Phase 1 report artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api32-phase1-report
+          path: ${{ runner.temp }}/phase1-out/*
+          retention-days: 14

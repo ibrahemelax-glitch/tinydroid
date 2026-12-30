@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""charset.py <icudt66l.dat> <euc-jp-2007.ucm> <out>: core/src/natives/charset.bin, the characters of old encodings. The names are those of ICU, as on a
+"""charset.py <icudt68l.dat> <euc-jp-2007.ucm> <out>: core/src/natives/charset.bin, the characters of old encodings. The names are those of ICU, as on a
 phone (cnvalias.icu; its tables are not in the image), the characters come from Python, and those that Python itself does not carry come from the mapping
-of ICU 66 (euc-jp-2007.ucm; Unicode licence, see NOTICE): the characters after 0x8f of EUC-JP (the third Japanese standard, JIS X 0212), and the
+of ICU 68 (euc-jp-2007.ucm; Unicode licence, see NOTICE): the characters after 0x8f of EUC-JP (the third Japanese standard, JIS X 0212), and the
 characters that Windows keeps in the cells of the standard. First a line for each: name|ICU name|kind|offset of the table|aliases, then a zero, then
 the tables; the line jp9 says where the 0x8f characters of EUC-JP lie and which of them one may write."""
 import struct, sys, re

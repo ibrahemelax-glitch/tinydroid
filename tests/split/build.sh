@@ -3,7 +3,7 @@
 # them), and what depends on the screen, the language and the processor. Signed, named as bundletool names them.
 set -e
 O=$(realpath -m "$1"); V=${2:-1}; cd "$(dirname "$0")/../.."; X=tests/split
-B=${BT:-${TOOLS:-$HOME/tinydroid-tools}/android-15}; F=${PF:-${TOOLS:-$HOME/tinydroid-tools}/android-11/android.jar}; K=${KEY:-${TOOLS:-$HOME/tinydroid-tools}/debug.keystore}; T=$(mktemp -d); trap 'rm -rf $T' EXIT
+B=${BT:-${TOOLS:-$HOME/tinydroid-tools}/android-15}; F=${PF:-${TOOLS:-$HOME/tinydroid-tools}/android-12L/android.jar}; K=${KEY:-${TOOLS:-$HOME/tinydroid-tools}/debug.keystore}; T=$(mktemp -d); trap 'rm -rf $T' EXIT
 unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS
 sign() { $B/zipalign -f -p 4 $1 $T/al.apk && java -jar $B/lib/apksigner.jar sign --ks $K --ks-pass pass:android --out $2 $T/al.apk && rm -f $2.idsig; }
 dex() { mkdir -p $T/c$1 $T/d$1; javac -nowarn --release 8 -cp $F:$T/cbase -d $T/c$1 "${@:3}" 2>&1 | grep -A3 error: || true; java -cp $B/lib/d8.jar com.android.tools.r8.D8 --release --min-api 26 --lib $F --classpath $T/cbase --output $T/d$1 $(find $T/c$1 -name "*.class"); (cd $T/d$1 && zip -q $2 classes.dex); }

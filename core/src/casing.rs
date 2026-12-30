@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn compare() {
         let (Ok(p), Ok(f)) = (std::env::var("TINYDROID_SYS"), std::env::var("TINYDROID_CASES")) else { return };
-        crate::uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt66l.dat").unwrap().into_boxed_slice())).unwrap();
+        crate::uchar::open(Box::leak(std::fs::read(p + "/apex/com.android.i18n/etc/icu/icudt68l.dat").unwrap().into_boxed_slice())).unwrap();
         for l in std::fs::read_to_string(f).unwrap().lines() {
             let u: Vec<u16> = l.split(' ').map(|x| u16::from_str_radix(x, 16).unwrap()).collect();
             let hex = |v: Vec<u16>| v.iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(" ");

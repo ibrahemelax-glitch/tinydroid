@@ -7,7 +7,7 @@ python3 tools/arrange.py target/tinydroid.dex
 # (new files: a device that runs has the old ones mapped)
 for i in "$SYS" "$WSYS"; do
     [ -d "$i/system" ] || continue; mkdir -p "$i/system/app"; cp --remove-destination target/tinydroid.dex "$i/system/framework/"; cp --remove-destination target/home.apk "$i/system/app/"
-    [ ! -f "$TOOLS/android-11/android.jar" ] || python3 -B tools/mkimage.py --mend "$i" "$TOOLS/android-11/android.jar"
+    [ ! -f "$TOOLS/android-12L/android.jar" ] || python3 -B tools/mkimage.py --mend "$i" "$TOOLS/android-12L/android.jar"
     I=$i/apex/com.android.i18n/etc/icu; [ ! -d "$I" ] || { cp --remove-destination java/icu/translit66l.dat "$I/"; python3 -B tools/mkimage.py --world "$i" || true; }
     python3 -B tools/words.py "$i"; python3 tools/arrange.py "$i"
 done

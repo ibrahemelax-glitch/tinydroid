@@ -260,15 +260,15 @@ mod tests {
     #[test]
     fn languages_of_an_image() {
         let Ok(p) = std::env::var("TINYDROID_SYS") else { return };
-        let of = |n: &str| -> &'static [u8] { Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}66l.dat")).unwrap().into_boxed_slice()) };
+        let of = |n: &str| -> &'static [u8] { Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}68l.dat")).unwrap().into_boxed_slice()) };
         let (few, all) = (Data::of(of("icudt"), None), Data::of(of("icudt"), Some(of("world"))));
         for (l, w) in [("de-AT,id-ID,de-AT", "en-AT,id-ID"), ("in-ID,en-ID", "in-ID,en-ID"), ("zh-Hant-TW,ja", "en-TW,en-US")] { assert_eq!((spoken(Some(few), l), spoken(Some(all), l)), (w.to_string(), l.to_string())); }
     }
-    /// Prints the same lines as a program with ICU 66 itself, for a comparison: TINYDROID_SYS=<image> TINYDROID_WORLD=<skeletons, or "zones" and time zones, or nothing> TINYDROID_TAGS=<languages, else all>
+    /// Prints the same lines as a program with ICU 68 itself, for a comparison: TINYDROID_SYS=<image> TINYDROID_WORLD=<skeletons, or "zones" and time zones, or nothing> TINYDROID_TAGS=<languages, else all>
     #[test]
     fn world() {
         let (Ok(p), Ok(w)) = (std::env::var("TINYDROID_SYS"), std::env::var("TINYDROID_WORLD")) else { return };
-        let of = |n: &str| -> &'static [u8] { Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}66l.dat")).unwrap().into_boxed_slice()) };
+        let of = |n: &str| -> &'static [u8] { Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}68l.dat")).unwrap().into_boxed_slice()) };
         crate::uchar::open(of("icudt"));
         let d = Data::of(of("icudt"), Some(of("world")));
         let l = plain(d, "res_index").unwrap().get("InstalledLocales").unwrap();

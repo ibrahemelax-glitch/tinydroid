@@ -5,7 +5,7 @@
 #   MAKE=1         only make the programs, which needs no device
 #   GC="1024 96"   collect after so many KiB (each of them; less than 64 is: after every object)   HOW="0 all kept"   what to compare (TINYDROID_DEX; kept: translated, and four times with the same data, so that the later ones take their code from files, the last one from what the third one made of them)
 cd "$(dirname "$0")/.."; F=${1:-1}; N=${2:-24}; M=${3:-40}; H=$(sha256sum tests/fuzz.py | cut -c1-12); C=target/fuzz/$H-$F-$N-$M; O=${O:-target/fuzz/log}; rm -rf $O; mkdir -p $O
-B=${BT:-${TOOLS:-$HOME/tinydroid-tools}/android-15}; BIN=$(realpath ${BIN:-target/${P:-quick}/tinydroid}); SYS=$(realpath ${SYS:-image}); A=${PF:-${TOOLS:-$HOME/tinydroid-tools}/android-11/android.jar}
+B=${BT:-${TOOLS:-$HOME/tinydroid-tools}/android-15}; BIN=$(realpath ${BIN:-target/${P:-quick}/tinydroid}); SYS=$(realpath ${SYS:-image}); A=${PF:-${TOOLS:-$HOME/tinydroid-tools}/android-12L/android.jar}
 make() {
     find target/fuzz -mindepth 1 -maxdepth 1 -name '*-*-*-*' ! -name "$H-*" -exec rm -rf {} +
     rm -rf $C; mkdir -p $C/{s,c,d,g}; python3 -I tests/fuzz.py $C/s $F $N $M || return 1

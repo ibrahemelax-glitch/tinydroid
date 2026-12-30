@@ -11,7 +11,7 @@ N=$(grep -c 'Suite: .*: ok' $D/log); F=$(grep -cE 'Suite: .*: FAILED|paint: WRON
 # web pages have an app and a script of their own, and an image that lacks the data of most languages (docs/building.md) has a test of its own; WEB=0 leaves both out
 more() { "$@" > $D/more; sed '$d' $D/more; set -- $(tail -1 $D/more); N=$((N + ${1:-0})); F=$((F + ${3:-1})); }
 [ "${WEB:-1}" = 0 ] || [ -n "$SCRIPT" ] || {
-    more bash tests/web.sh; I=$(realpath ${SYS:-image}); rm -rf target/few; cp -alT $I target/few 2> /dev/null || cp -aT $I target/few; rm -f target/few/apex/com.android.i18n/etc/icu/world66l.dat
+    more bash tests/web.sh; I=$(realpath ${SYS:-image}); rm -rf target/few; cp -alT $I target/few 2> /dev/null || cp -aT $I target/few; rm -f target/few/apex/com.android.i18n/etc/icu/world68l.dat
     more env SYS=target/few DATA= WEB=0 LOGTO=$D/few.log bash tests/suite.sh --locale de-DE --prop debug.only=few; rm -rf target/few
 }
 echo "$N ok, $F failed"; cp $D/log ${LOGTO:-/tmp/suite.log}; rm -rf $D; [ $F = 0 ]

@@ -22,14 +22,14 @@ pub struct Data { first: &'static [u8], world: Option<&'static [u8]> }
 /// ICU's first data file
 pub fn icu(vm: &mut Vm) -> Option<&'static [u8]> {
     thread_local! { static DAT: std::cell::Cell<Option<&'static [u8]>> = const { std::cell::Cell::new(None) }; }
-    if DAT.get().is_none() { DAT.set(vm.ext.files.map_file("/apex/com.android.i18n/etc/icu/icudt66l.dat")); }
+    if DAT.get().is_none() { DAT.set(vm.ext.files.map_file("/apex/com.android.i18n/etc/icu/icudt68l.dat")); }
     DAT.get()
 }
 /// Both of them
 pub fn data(vm: &mut Vm) -> Option<Data> {
     thread_local! { static WORLD: std::cell::Cell<Option<Option<&'static [u8]>>> = const { std::cell::Cell::new(None) }; }
     let first = icu(vm)?;
-    if WORLD.get().is_none() { WORLD.set(Some(vm.ext.files.map_file("/apex/com.android.i18n/etc/icu/world66l.dat"))); }
+    if WORLD.get().is_none() { WORLD.set(Some(vm.ext.files.map_file("/apex/com.android.i18n/etc/icu/world68l.dat"))); }
     Some(Data { first, world: WORLD.get().flatten() })
 }
 impl Data {
@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn bundles() {
         let Ok(p) = std::env::var("TINYDROID_SYS") else { return };
-        let of = |n: &str| -> &'static [u8] { Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}66l.dat")).unwrap().into_boxed_slice()) };
+        let of = |n: &str| -> &'static [u8] { Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}68l.dat")).unwrap().into_boxed_slice()) };
         let d = Data::of(of("icudt"), Some(of("world")));
         let say = |n: &str, dir: &str, p: &str| Chain::open(d, dir, n, "en").text(p);
         for (n, dir, p, w) in [("en", "region/", "Countries/US", "United States"), ("id_ID", "region/", "Countries/NL", "Belanda"), ("en", "lang/", "Languages/ar", "Arabic"), ("id", "lang/", "Scripts/Latn", "Latin"), ("de_AT", "region/", "Countries/US", "Vereinigte Staaten"),
