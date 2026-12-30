@@ -21,8 +21,6 @@ jobs:
   phase1:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      OUT: ${{ runner.temp }}/phase1-out
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,7 +29,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "TOOLS=$HOME/tinydroid-tools" >> "$GITHUB_ENV"
-          mkdir -p "$OUT"
+          echo "OUT=$RUNNER_TEMP/phase1-out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/phase1-out"
           APT="sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20"
           $APT update -q
           $APT install -yq clang lld curl unzip python3 openjdk-17-jdk-headless e2fsprogs zip ca-certificates
