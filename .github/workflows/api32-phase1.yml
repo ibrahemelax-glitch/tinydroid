@@ -150,7 +150,7 @@ jobs:
           ]
           # Verify mkimage.py regex directly matches all 13 .capex + 10 .apex names
           mk_src = open("tools/mkimage.py", encoding="utf-8").read()
-          m_rx = re.search(r"re\.fullmatch\(r'([^']+)'", mk_src)
+          m_rx = re.search(r"re\.fullmatch\(r'(/system/apex/[^']+)'", mk_src)
           assert m_rx, "could not find notices regex in tools/mkimage.py"
           rx = re.compile(m_rx.group(1))
           all_23 = [
