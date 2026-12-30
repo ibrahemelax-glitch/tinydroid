@@ -1,0 +1,1414 @@
+name: api32-probe
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api32-probe-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install inspection tools
+        run: |
+          set -e
+          df -h
+          APT="sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20"
+          $APT update -q
+          $APT install -yq curl unzip python3 openjdk-17-jdk-headless e2fsprogs binutils binutils-aarch64-linux-gnu file
+          $APT install -yq erofs-utils || true
+          java -version
+          javac -version
+
+      - name: Fetch AOSP API 32 system image and platform-32 android.jar
+        env:
+          WORK: ${{ runner.temp }}/work
+          OUT: ${{ runner.temp }}/probe-out
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK" "$OUT"
+          echo "Note: Fetching Google Android SDK packages inside CI (https://developer.android.com/studio/terms), matching tools/dev/setup.sh -y."
+
+          SYS_URL="https://dl.google.com/android/repository/sys-img/aosp_atd/arm64-v8a-32_r01.zip"
+          SYS_SHA1="1fc9d5772e39316396b6fe035e5f96a4dc6945cb"
+          SYS_ZIP="$WORK/arm64-v8a-32_r01.zip"
+
+          echo "Downloading $SYS_URL ..."
+          curl -fL --retry 3 --retry-delay 5 -sS -o "$SYS_ZIP" "$SYS_URL"
+          GOT_SHA1="$(sha1sum "$SYS_ZIP" | awk '{print $1}')"
+          echo "arm64-v8a-32_r01.zip sha1=$GOT_SHA1 (expected $SYS_SHA1)" | tee "$OUT/downloads.txt"
+          test "$GOT_SHA1" = "$SYS_SHA1"
+          ls -lh "$SYS_ZIP" >> "$OUT/downloads.txt"
+          unzip -l "$SYS_ZIP" > "$OUT/sys-zip-contents.txt"
+
+          python3 - <<'PY'
+          import hashlib, os, urllib.request, xml.etree.ElementTree as ET, zipfile
+
+          work = os.environ["WORK"]
+          out = os.environ["OUT"]
+          base = "https://dl.google.com/android/repository/"
+          xml_urls = [base + "repository2-3.xml", base + "repository2-2.xml", base + "repository2-1.xml"]
+
+          def text_of(el, tag):
+              c = el.find(tag)
+              return c.text.strip() if c is not None and c.text else ""
+
+          found = None
+          used_xml = None
+          for xu in xml_urls:
+              try:
+                  with urllib.request.urlopen(xu, timeout=30) as r:
+                      data = r.read()
+                  root = ET.fromstring(data)
+              except Exception as e:
+                  print(f"XML fetch failed for {xu}: {e}")
+                  continue
+              cands = []
+              for pkg in root.findall("remotePackage"):
+                  if pkg.attrib.get("path") != "platforms;android-32":
+                      continue
+                  rev_el = pkg.find("revision")
+                  major = int(text_of(rev_el, "major") or 0) if rev_el is not None else 0
+                  minor = int(text_of(rev_el, "minor") or 0) if rev_el is not None else 0
+                  micro = int(text_of(rev_el, "micro") or 0) if rev_el is not None else 0
+                  for arch in pkg.findall("./archives/archive"):
+                      host_os = text_of(arch, "host-os")
+                      if host_os and host_os != "linux":
+                          continue
+                      comp = arch.find("complete")
+                      if comp is None:
+                          continue
+                      url = text_of(comp, "url")
+                      size = text_of(comp, "size")
+                      cs_el = comp.find("checksum")
+                      cs_type = cs_el.attrib.get("type", "sha1") if cs_el is not None else ""
+                      cs_val = cs_el.text.strip() if cs_el is not None and cs_el.text else ""
+                      cands.append(((major, minor, micro), host_os or "any", url, size, cs_type, cs_val, text_of(pkg, "display-name")))
+              if cands:
+                  cands.sort(reverse=True)
+                  found = cands[0]
+                  used_xml = xu
+                  break
+
+          if not found:
+              raise SystemExit("Could not find platforms;android-32 in Google repository XMLs")
+
+          rev, host_os, rel_url, size, cs_type, cs_val, disp = found
+          full_url = rel_url if rel_url.startswith("http") else base + rel_url
+          plat_zip = os.path.join(work, "platform-32.zip")
+          print(f"Downloading {disp} rev={rev} from {full_url}")
+          urllib.request.urlretrieve(full_url, plat_zip)
+
+          h = hashlib.new(cs_type or "sha1")
+          with open(plat_zip, "rb") as f:
+              for chunk in iter(lambda: f.read(1 << 20), b""):
+                  h.update(chunk)
+          got = h.hexdigest()
+          with open(os.path.join(out, "downloads.txt"), "a") as log:
+              log.write(f"platform-32 xml={used_xml}\n")
+              log.write(f"platform-32 display={disp} rev={rev} host_os={host_os} size={size}\n")
+              log.write(f"platform-32 url={full_url}\n")
+              log.write(f"platform-32 {cs_type}={got} (expected {cs_val})\n")
+          if cs_val and got != cs_val:
+              raise SystemExit(f"platform-32 checksum mismatch: {got} != {cs_val}")
+
+          with zipfile.ZipFile(plat_zip) as z:
+              aj = [n for n in z.namelist() if n.endswith("/android.jar")]
+              if not aj:
+                  raise SystemExit("No android.jar inside platform-32.zip")
+              target = os.path.join(work, "android-32.jar")
+              with z.open(aj[0]) as src, open(target, "wb") as dst:
+                  dst.write(src.read())
+              print(f"Extracted {aj[0]} -> {target} ({os.path.getsize(target)} bytes)")
+          os.remove(plat_zip)
+          PY
+
+      - name: Run read-only API 32 probe
+        id: probe
+        continue-on-error: true
+        env:
+          REPO: ${{ github.workspace }}
+          WORK: ${{ runner.temp }}/work
+          OUT: ${{ runner.temp }}/probe-out
+        run: |
+          cat <<'PY' > "$WORK/probe_api32.py"
+          #!/usr/bin/env python3
+          import ast
+          import collections
+          import os
+          import re
+          import shutil
+          import struct
+          import subprocess
+          import sys
+          import traceback
+          import zipfile
+
+          REPO = os.environ["REPO"]
+          WORK = os.environ["WORK"]
+          OUT = os.environ["OUT"]
+          SYS_ZIP = os.path.join(WORK, "arm64-v8a-32_r01.zip")
+          ANDROID_JAR = os.path.join(WORK, "android-32.jar")
+          EXTRACT = os.path.join(WORK, "extracted")
+          os.makedirs(OUT, exist_ok=True)
+          os.makedirs(EXTRACT, exist_ok=True)
+
+          OS_PATH = os.environ.get("PATH", "") + ":/usr/sbin:/sbin"
+          DEBUGFS = shutil.which("debugfs", path=OS_PATH)
+          READELF = shutil.which("readelf", path=OS_PATH)
+          NM = shutil.which("nm", path=OS_PATH)
+          OBJDUMP_A64 = shutil.which("aarch64-linux-gnu-objdump", path=OS_PATH) or shutil.which("objdump", path=OS_PATH)
+          FSCK_EROFS = shutil.which("fsck.erofs", path=OS_PATH)
+          DUMP_EROFS = shutil.which("dump.erofs", path=OS_PATH)
+
+          u16 = lambda b, o=0: struct.unpack_from("<H", b, o)[0]
+          u32 = lambda b, o=0: struct.unpack_from("<I", b, o)[0]
+          u64 = lambda b, o=0: struct.unpack_from("<Q", b, o)[0]
+
+          summary = {
+              "sections": [],
+              "errors": [],
+              "highlights": {},
+          }
+
+          def write_file(name, text):
+              p = os.path.join(OUT, name)
+              with open(p, "w", encoding="utf-8", errors="replace") as f:
+                  f.write(text)
+              return p
+
+          def run_cmd(args, timeout=120):
+              r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout, errors="replace")
+              return r.returncode, r.stdout, r.stderr
+
+          def safe_section(name, fn):
+              print(f"=== Running section: {name} ===", flush=True)
+              try:
+                  res = fn()
+                  summary["sections"].append((name, "OK", res or ""))
+              except Exception as e:
+                  tb = traceback.format_exc()
+                  print(f"Section {name} FAILED: {e}\n{tb}", flush=True)
+                  summary["errors"].append(f"{name}: {e}")
+                  summary["sections"].append((name, "FAIL", str(e)))
+                  write_file(f"error-{re.sub(r'[^a-z0-9]+', '-', name.lower())}.txt", tb)
+
+          # --- Protobuf wire parser (zero external deps) ---
+          def read_varint(buf, pos):
+              res = 0
+              shift = 0
+              while pos < len(buf):
+                  b = buf[pos]
+                  pos += 1
+                  res |= (b & 0x7F) << shift
+                  if not (b & 0x80):
+                      return res, pos
+                  shift += 7
+              raise ValueError("truncated varint")
+
+          def parse_pb(buf):
+              fields = collections.defaultdict(list)
+              pos = 0
+              end = len(buf)
+              while pos < end:
+                  tag, pos = read_varint(buf, pos)
+                  fnum = tag >> 3
+                  wtype = tag & 7
+                  if wtype == 0:
+                      val, pos = read_varint(buf, pos)
+                      fields[fnum].append(("varint", val))
+                  elif wtype == 1:
+                      fields[fnum].append(("64bit", buf[pos:pos + 8]))
+                      pos += 8
+                  elif wtype == 2:
+                      ln, pos = read_varint(buf, pos)
+                      fields[fnum].append(("bytes", buf[pos:pos + ln]))
+                      pos += ln
+                  elif wtype == 5:
+                      fields[fnum].append(("32bit", buf[pos:pos + 4]))
+                      pos += 4
+                  else:
+                      raise ValueError(f"unsupported wire type {wtype} at {pos}")
+              return fields
+
+          # --- Load API 30 constants from repo ---
+          def load_repo_constants():
+              c = {
+                  "sysroot_want": [],
+                  "sysroot_modules": [],
+                  "mkimage_jars": [],
+                  "mkimage_fonts": [],
+                  "mkimage_sonames": [],
+                  "mkimage_lib64": [],
+                  "ssl_natives": [],
+                  "jni_conscrypt_syms": [],
+                  "jni_linker_syms": [],
+                  "proc_env": [],
+              }
+              sysroot_txt = open(os.path.join(REPO, "tools/dev/sysroot.py"), encoding="utf-8").read()
+              m = re.search(r"^WANT\s*=\s*(\[.*?\])", sysroot_txt, re.M | re.S)
+              if m:
+                  c["sysroot_want"] = ast.literal_eval(m.group(1))
+              m = re.search(r"MODULES\s*=\s*\['com\.android\.' \+ m for m in '([^']+)'\.split\(\)\]", sysroot_txt)
+              if m:
+                  c["sysroot_modules"] = ["com.android." + x for x in m.group(1).split()]
+
+              mk_txt = open(os.path.join(REPO, "tools/mkimage.py"), encoding="utf-8").read()
+              ns = {}
+              m = re.search(r"^JARS\s*=\s*(.*?)(?=^FONTS\s*=)", mk_txt, re.M | re.S)
+              if m:
+                  exec("JARS = " + m.group(1), {}, ns)
+                  c["mkimage_jars"] = ns["JARS"]
+              m = re.search(r"^FONTS\s*=\s*(.*?)(?=^SONAMES\s*=)", mk_txt, re.M | re.S)
+              if m:
+                  exec("FONTS = " + m.group(1), {}, ns)
+                  c["mkimage_fonts"] = ns["FONTS"]
+              m = re.search(r"^SONAMES\s*=\s*(\[.*?\])", mk_txt, re.M | re.S)
+              if m:
+                  c["mkimage_sonames"] = ast.literal_eval(m.group(1))
+              m = re.search(r"for f in \(('libc\.so'.*?)\):", mk_txt, re.S)
+              if m:
+                  c["mkimage_lib64"] = list(ast.literal_eval("(" + m.group(1) + ")"))
+
+              ssl_txt = open(os.path.join(REPO, "core/src/natives/ssl.rs"), encoding="utf-8").read()
+              c["ssl_natives"] = sorted(set(re.findall(r'n\.n\("([^"]+)"', ssl_txt)))
+
+              jni_txt = open(os.path.join(REPO, "core/src/a64/jni.rs"), encoding="utf-8").read()
+              c["jni_conscrypt_syms"] = sorted(set(re.findall(r'"(EVP_[^"]+)"', jni_txt)))
+              c["jni_linker_syms"] = sorted(set("__loader_android_" + x for x in re.findall(r'in_linker\(vm,\s*"([^"]+)"', jni_txt)))
+
+              proc_txt = open(os.path.join(REPO, "core/src/a64/proc.rs"), encoding="utf-8").read()
+              m = re.search(r"const ENV:\s*\[&str;\s*\d+\]\s*=\s*(\[.*?\]);", proc_txt, re.S)
+              if m:
+                  c["proc_env"] = ast.literal_eval(m.group(1))
+              return c
+
+          CONST = load_repo_constants()
+
+          # --- Disk / liblp / ext4 / erofs helpers ---
+          def detect_fs(img_path):
+              size = os.path.getsize(img_path)
+              with open(img_path, "rb") as f:
+                  head = f.read(2048)
+              if len(head) >= 0x43A and u16(head, 0x438) == 0xEF53:
+                  return "ext4"
+              if len(head) >= 0x404 and u32(head, 0x400) == 0xE0F5E1E2:
+                  return "erofs"
+              if head[:4] == b"hsqs":
+                  return "squashfs"
+              if head[:4] == b"\x3a\xff\x26\xed":
+                  return "android-sparse"
+              if head[:4] == b"QFI\xfb":
+                  return "qcow2"
+              return f"unknown(size={size}, head={head[:16].hex()}, @400={head[0x400:0x408].hex() if len(head)>0x408 else ''}, @438={head[0x438:0x43c].hex() if len(head)>0x43c else ''})"
+
+          def dump_ext4(image, inside, dst_dir):
+              os.makedirs(dst_dir, exist_ok=True)
+              r = subprocess.run([DEBUGFS, "-R", f"rdump {inside} {dst_dir}", image], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
+              bad = [l for l in r.stderr.splitlines() if l and not re.match(r"debugfs \d|.*(changing ownership|Operation not permitted)", l)]
+              if r.returncode or bad:
+                  raise RuntimeError(f"debugfs rdump {inside} failed (rc={r.returncode}): " + "\n".join(bad[:12]))
+
+          def debugfs_ls(image, inside):
+              rc, out, err = run_cmd([DEBUGFS, "-R", f"ls -l {inside}", image])
+              return rc, out, err
+
+          def extract_fs(image, dst_dir, inside="/"):
+              kind = detect_fs(image)
+              os.makedirs(dst_dir, exist_ok=True)
+              if kind == "ext4":
+                  dump_ext4(image, inside, dst_dir)
+              elif kind == "erofs" and FSCK_EROFS:
+                  cmd = [FSCK_EROFS, f"--extract={dst_dir}", image]
+                  rc, out, err = run_cmd(cmd, timeout=300)
+                  if rc:
+                      raise RuntimeError(f"fsck.erofs failed (rc={rc}): {err or out}")
+              else:
+                  raise RuntimeError(f"Unsupported image fs={kind} for {image}")
+              return kind
+
+          PART_IMGS = {}
+          SYS_ROOT = os.path.join(EXTRACT, "fs")
+          APEX_OUT = os.path.join(EXTRACT, "apex")
+          os.makedirs(SYS_ROOT, exist_ok=True)
+          os.makedirs(APEX_OUT, exist_ok=True)
+
+          def section_unpack():
+              lines = []
+              with zipfile.ZipFile(SYS_ZIP) as z:
+                  img_entry = next((n for n in z.namelist() if n.endswith("/system.img")), None)
+                  if not img_entry:
+                      raise RuntimeError(f"No system.img found in {SYS_ZIP}")
+                  sys_img = os.path.join(WORK, "system_disk.img")
+                  lines.append(f"Extracting {img_entry} -> {sys_img}")
+                  with z.open(img_entry) as src, open(sys_img, "wb") as dst:
+                      shutil.copyfileobj(src, dst, length=1 << 20)
+                  lines.append(f"system_disk.img size: {os.path.getsize(sys_img)} bytes ({os.path.getsize(sys_img) >> 20} MiB)")
+                  notice_entry = next((n for n in z.namelist() if n.endswith("/NOTICE.txt")), None)
+                  if notice_entry:
+                      with z.open(notice_entry) as src, open(os.path.join(EXTRACT, "NOTICE.txt"), "wb") as dst:
+                          shutil.copyfileobj(src, dst)
+                      lines.append(f"Extracted {notice_entry}")
+              # Remove large zip now that system_disk.img is extracted
+              os.remove(SYS_ZIP)
+
+              rc, fout, _ = run_cmd(["file", sys_img])
+              lines.append(f"file(system_disk.img): {fout.strip()}")
+              kind = detect_fs(sys_img)
+              lines.append(f"detect_fs(system_disk.img): {kind}")
+
+              with open(sys_img, "rb") as f:
+                  head = f.read(1 << 20)
+                  if head[512:520] == b"EFI PART":
+                      first_lba = u64(head, 512 + 72)
+                      num_parts, part_sz = u32(head, 512 + 80), u32(head, 512 + 84)
+                      lines.append(f"\nGPT: first_lba={first_lba}, entries={num_parts}, entry_size={part_sz}")
+                      super_info = None
+                      for i in range(num_parts):
+                          off = first_lba * 512 + i * part_sz
+                          if off + part_sz > len(head):
+                              f.seek(off)
+                              p = f.read(part_sz)
+                          else:
+                              p = head[off:off + part_sz]
+                          s_lba, e_lba = u64(p, 32), u64(p, 40)
+                          name = p[56:128].decode("utf-16le", "replace").rstrip("\0")
+                          if not name:
+                              continue
+                          sz_mb = ((e_lba - s_lba + 1) * 512) >> 20
+                          lines.append(f"  GPT[{i}] {name}: lba {s_lba}..{e_lba} ({sz_mb} MiB)")
+                          if name == "super":
+                              super_info = (s_lba * 512, (e_lba - s_lba + 1) * 512)
+
+                      if super_info:
+                          sup_off, sup_len = super_info
+                          f.seek(sup_off + 12288)
+                          h = f.read(1 << 16)
+                          if h[:4] != b"0PLA":
+                              raise RuntimeError(f"super does not start with 0PLA: {h[:16].hex()}")
+                          hdr_sz = u32(h, 8)
+                          t = struct.unpack_from("<12I", h, 80)
+                          p_off, p_num, p_sz = t[0], t[1], t[2]
+                          e_off, e_num, e_sz = t[3], t[4], t[5]
+                          lines.append(f"\nliblp super metadata: header_size={hdr_sz}, partitions={p_num}, extents={e_num}")
+                          for i in range(p_num):
+                              p = h[hdr_sz + p_off + i * p_sz:]
+                              name = p[:36].rstrip(b"\0").decode("utf-8", "replace")
+                              attrs, first_ext, n_ext = struct.unpack_from("<III", p, 36)
+                              exts = []
+                              total_sec = 0
+                              for j in range(first_ext, first_ext + n_ext):
+                                  ep = h[hdr_sz + e_off + j * e_sz:]
+                                  n_sec, ttype, tdata, tsrc = struct.unpack_from("<QIQI", ep, 0)
+                                  exts.append((n_sec, ttype, tdata, tsrc))
+                                  total_sec += n_sec
+                              lines.append(f"  LP {name}: attrs={attrs:#x}, extents={n_ext}, size={(total_sec * 512) >> 20} MiB {exts}")
+                              if name in ("system", "system_a", "system_ext", "system_ext_a", "product", "product_a", "vendor", "vendor_a") and n_ext > 0:
+                                  out_img = os.path.join(WORK, f"part_{name}.img")
+                                  with open(out_img, "wb") as o:
+                                      for n_sec, ttype, tdata, tsrc in exts:
+                                          rem = n_sec * 512
+                                          if ttype == 0:
+                                              f.seek(sup_off + tdata * 512)
+                                              while rem > 0:
+                                                  b = f.read(min(1 << 20, rem))
+                                                  if not b:
+                                                      break
+                                                  if b.count(0) == len(b):
+                                                      o.seek(len(b), 1)
+                                                  else:
+                                                      o.write(b)
+                                                  rem -= len(b)
+                                          else:
+                                              o.seek(rem, 1)
+                                      o.truncate()
+                                  pk = detect_fs(out_img)
+                                  lines.append(f"    -> extracted {out_img} ({os.path.getsize(out_img) >> 20} MiB, fs={pk})")
+                                  PART_IMGS[name] = (out_img, pk)
+                  elif kind == "ext4":
+                      PART_IMGS["system"] = (sys_img, kind)
+
+              # Inspect root of system partition & dump relevant folders
+              sys_key = "system" if "system" in PART_IMGS else ("system_a" if "system_a" in PART_IMGS else None)
+              if not sys_key:
+                  write_file("system-image-layout.txt", "\n".join(lines) + "\n")
+                  raise RuntimeError("No system or system_a partition extracted")
+              simg, skind = PART_IMGS[sys_key]
+              if skind == "ext4":
+                  _, ls_root, _ = debugfs_ls(simg, "/")
+                  lines.append("\n--- system:/ ---")
+                  lines.append(ls_root)
+                  _, ls_sys, _ = debugfs_ls(simg, "/system")
+                  lines.append("\n--- system:/system ---")
+                  lines.append(ls_sys)
+                  # Check init.environ.rc at root or /system
+                  for rc_path in ("/init.environ.rc", "/system/etc/init/init.environ.rc"):
+                      rc, out_cat, _ = run_cmd([DEBUGFS, "-R", f"cat {rc_path}", simg])
+                      if rc == 0 and out_cat.strip():
+                          lines.append(f"\nFound {rc_path} ({len(out_cat)} bytes)")
+                          write_file(f"rc-{os.path.basename(rc_path)}.txt", out_cat)
+                  # Dump WANT + extra interesting dirs
+                  dump_list = list(CONST["sysroot_want"]) + ["etc/classpaths", "etc/init", "etc/linkerconfig", "bin/app_process64"]
+                  seen_d = set()
+                  lines.append("\n--- WANT path check (vs tools/dev/sysroot.py) ---")
+                  for w in dump_list:
+                      if w in seen_d:
+                          continue
+                      seen_d.add(w)
+                      target_parent = os.path.dirname(os.path.join(SYS_ROOT, "system", w))
+                      try:
+                          dump_ext4(simg, "/system/" + w, target_parent)
+                          lines.append(f"  OK: /system/{w}")
+                      except Exception as e:
+                          lines.append(f"  MISSING/ERR: /system/{w} -> {e}")
+                  # Also check /system_ext, /product, /vendor inside system or separate partitions
+                  for extra in ("system_ext", "product", "vendor"):
+                      pk = extra if extra in PART_IMGS else (f"{extra}_a" if f"{extra}_a" in PART_IMGS else None)
+                      if pk:
+                          eimg, ekind = PART_IMGS[pk]
+                          if ekind == "ext4":
+                              _, els, _ = debugfs_ls(eimg, "/")
+                              lines.append(f"\n--- {pk}:/ ---\n{els}")
+                              for sub in ("build.prop", "apex", "framework", "etc/classpaths", "etc/build.prop"):
+                                  dst_p = os.path.dirname(os.path.join(SYS_ROOT, extra, sub))
+                                  try:
+                                      dump_ext4(eimg, "/" + sub, dst_p)
+                                      lines.append(f"  OK: {pk}:/{sub}")
+                                  except Exception:
+                                      pass
+                          else:
+                              lines.append(f"\n--- {pk} fs={ekind} (not ext4) ---")
+                      else:
+                          # Maybe symlinked or inside /system/<extra>
+                          _, els, _ = debugfs_ls(simg, f"/{extra}")
+                          if els.strip():
+                              lines.append(f"\n--- system:/{extra} ---\n{els}")
+                  # Also dump /linkerconfig if present
+                  try:
+                      dump_ext4(simg, "/linkerconfig", SYS_ROOT)
+                  except Exception:
+                      pass
+              elif skind == "erofs":
+                  extract_fs(simg, SYS_ROOT)
+                  lines.append("Extracted full system partition via fsck.erofs")
+              else:
+                  raise RuntimeError(f"Unsupported system partition fs: {skind}")
+
+              if os.path.exists(sys_img) and sys_key in PART_IMGS and PART_IMGS[sys_key][0] != sys_img:
+                  os.remove(sys_img)
+
+              # Capture build.prop summary
+              bp_lines = []
+              for rel in ("system/build.prop", "system_ext/etc/build.prop", "system_ext/build.prop", "product/etc/build.prop", "vendor/build.prop"):
+                  p = os.path.join(SYS_ROOT, rel)
+                  if os.path.isfile(p):
+                      bp_lines.append(f"=== {rel} ===")
+                      txt = open(p, encoding="utf-8", errors="replace").read()
+                      for ln in txt.splitlines():
+                          if ln.startswith(("ro.build.", "ro.system.", "ro.product.", "ro.vndk.", "ro.bionic.", "ro.dalvik.", "ro.debuggable", "ro.secure")):
+                              bp_lines.append(ln)
+                      bp_lines.append("")
+              write_file("build-prop.txt", "\n".join(bp_lines) + "\n")
+              write_file("system-image-layout.txt", "\n".join(lines) + "\n")
+              return f"Partitions unpacked: {list(PART_IMGS.keys())}"
+
+          def unpack_one_apex(apex_path, src_label):
+              fname = os.path.basename(apex_path)
+              fsize = os.path.getsize(apex_path)
+              ext = os.path.splitext(fname)[1].lower()
+              info = {
+                  "file": f"{src_label}/{fname}",
+                  "ext": ext,
+                  "size": fsize,
+                  "capex_has_original": False,
+                  "manifest_name": "",
+                  "manifest_version": None,
+                  "payload_fs": "",
+                  "top_dirs": [],
+                  "error": "",
+              }
+              def handle_inner_zip(z, tmp_tag):
+                  names = z.namelist()
+                  if "apex_manifest.pb" in names:
+                      pb = parse_pb(z.read("apex_manifest.pb"))
+                      if 1 in pb and pb[1][0][0] == "bytes":
+                          info["manifest_name"] = pb[1][0][1].decode("utf-8", "replace")
+                      if 2 in pb and pb[2][0][0] == "varint":
+                          info["manifest_version"] = pb[2][0][1]
+                  elif "apex_manifest.json" in names:
+                      import json
+                      j = json.loads(z.read("apex_manifest.json").decode("utf-8", "replace"))
+                      info["manifest_name"] = j.get("name", "")
+                      info["manifest_version"] = j.get("version")
+                  mname = info["manifest_name"] or os.path.splitext(fname)[0]
+                  if "apex_payload.img" in names:
+                      pimg = os.path.join(WORK, f"apex_{tmp_tag}.img")
+                      with z.open("apex_payload.img") as src, open(pimg, "wb") as dst:
+                          shutil.copyfileobj(src, dst)
+                      dst_dir = os.path.join(APEX_OUT, mname)
+                      shutil.rmtree(dst_dir, ignore_errors=True)
+                      try:
+                          info["payload_fs"] = extract_fs(pimg, dst_dir)
+                          info["top_dirs"] = sorted(os.listdir(dst_dir))
+                      except Exception as e:
+                          info["payload_fs"] = detect_fs(pimg)
+                          info["error"] = str(e)
+                      finally:
+                          if os.path.exists(pimg):
+                              os.remove(pimg)
+                      if os.path.isdir(dst_dir) and "assets/NOTICE.html.gz" in names:
+                          with open(os.path.join(dst_dir, "NOTICE.html.gz"), "wb") as nf:
+                              nf.write(z.read("assets/NOTICE.html.gz"))
+                  else:
+                      info["payload_fs"] = "no-apex_payload.img"
+                      info["top_dirs"] = sorted(names)[:12]
+
+              if os.path.isdir(apex_path):
+                  # Flattened APEX directory
+                  info["ext"] = "dir"
+                  info["payload_fs"] = "flattened-dir"
+                  mp = os.path.join(apex_path, "apex_manifest.pb")
+                  if os.path.isfile(mp):
+                      pb = parse_pb(open(mp, "rb").read())
+                      if 1 in pb and pb[1][0][0] == "bytes":
+                          info["manifest_name"] = pb[1][0][1].decode("utf-8", "replace")
+                      if 2 in pb and pb[2][0][0] == "varint":
+                          info["manifest_version"] = pb[2][0][1]
+                  mname = info["manifest_name"] or fname
+                  dst_dir = os.path.join(APEX_OUT, mname)
+                  shutil.copytree(apex_path, dst_dir, symlinks=True, dirs_exist_ok=True)
+                  info["top_dirs"] = sorted(os.listdir(dst_dir))
+                  return info
+
+              with zipfile.ZipFile(apex_path) as z:
+                  if "original_apex" in z.namelist():
+                      info["capex_has_original"] = True
+                      orig_path = os.path.join(WORK, f"orig_{re.sub(r'[^A-Za-z0-9_.-]', '_', fname)}.apex")
+                      with z.open("original_apex") as src, open(orig_path, "wb") as dst:
+                          shutil.copyfileobj(src, dst)
+                      try:
+                          with zipfile.ZipFile(orig_path) as iz:
+                              handle_inner_zip(iz, re.sub(r"[^A-Za-z0-9_.-]", "_", fname))
+                      finally:
+                          if os.path.exists(orig_path):
+                              os.remove(orig_path)
+                  else:
+                      handle_inner_zip(z, re.sub(r"[^A-Za-z0-9_.-]", "_", fname))
+              return info
+
+          APEX_INFO = []
+          def section_apex():
+              lines = []
+              seen_dirs = []
+              for sub in ("system/apex", "system_ext/apex", "product/apex", "vendor/apex"):
+                  d = os.path.join(SYS_ROOT, sub)
+                  if os.path.isdir(d):
+                      seen_dirs.append(sub)
+                      for entry in sorted(os.listdir(d)):
+                          full = os.path.join(d, entry)
+                          try:
+                              info = unpack_one_apex(full, sub)
+                              APEX_INFO.append(info)
+                          except Exception as e:
+                              APEX_INFO.append({"file": f"{sub}/{entry}", "ext": os.path.splitext(entry)[1], "size": os.path.getsize(full) if os.path.isfile(full) else 0, "capex_has_original": False, "manifest_name": "", "manifest_version": None, "payload_fs": "", "top_dirs": [], "error": str(e)})
+              lines.append(f"APEX directories found: {seen_dirs}")
+              lines.append(f"Total APEX entries: {len(APEX_INFO)}\n")
+              lines.append(f"{'Format':<8} {'PayloadFS':<10} {'Capex?':<7} {'Version':<12} {'SizeMiB':<8} {'ManifestName':<45} {'File'} | TopDirs")
+              lines.append("-" * 140)
+              for a in APEX_INFO:
+                  err = f" ERR={a['error']}" if a["error"] else ""
+                  lines.append(f"{a['ext']:<8} {a['payload_fs']:<10} {str(a['capex_has_original']):<7} {str(a['manifest_version']):<12} {a['size']/1048576:<8.2f} {a['manifest_name']:<45} {a['file']} | {a['top_dirs']}{err}")
+
+              api30 = set(CONST["sysroot_modules"])
+              api32 = {a["manifest_name"] for a in APEX_INFO if a["manifest_name"]}
+              capex_n = sum(1 for a in APEX_INFO if a["ext"] == ".capex" or a["capex_has_original"])
+              apex_n = sum(1 for a in APEX_INFO if a["ext"] == ".apex")
+              dir_n = sum(1 for a in APEX_INFO if a["ext"] == "dir")
+              fs_counts = collections.Counter(a["payload_fs"] for a in APEX_INFO)
+
+              missing = sorted(api30 - api32)
+              added = sorted(api32 - api30)
+              kept = sorted(api30 & api32)
+              lines.append("\n=== Diff vs tools/dev/sysroot.py MODULES (API 30) ===")
+              lines.append(f"Formats: .apex={apex_n}, .capex={capex_n}, flattened_dir={dir_n}; payload_fs={dict(fs_counts)}")
+              lines.append(f"API 30 MODULES ({len(api30)}): {sorted(api30)}")
+              lines.append(f"Kept ({len(kept)}): {kept}")
+              lines.append(f"MISSING in API 32 ({len(missing)}): {missing}")
+              lines.append(f"NEW in API 32 ({len(added)}): {added}")
+
+              # Check sysroot.py manifest byte assumption: m[2:2+m[1]].decode()
+              bad_manifest = []
+              for a in APEX_INFO:
+                  p = os.path.join(SYS_ROOT, a["file"])
+                  if os.path.isfile(p) and a["ext"] == ".apex":
+                      with zipfile.ZipFile(p) as z:
+                          if "apex_manifest.pb" in z.namelist():
+                              mb = z.read("apex_manifest.pb")
+                              try:
+                                  naive = mb[2:2 + mb[1]].decode()
+                                  if naive != a["manifest_name"]:
+                                      bad_manifest.append((a["file"], naive, a["manifest_name"]))
+                              except Exception as e:
+                                  bad_manifest.append((a["file"], f"EXC:{e}", a["manifest_name"]))
+              lines.append(f"\nsysroot.py naive manifest slice check mismatches: {bad_manifest}")
+
+              # Check fonts & system/lib64 vs mkimage.py
+              fonts_dir = os.path.join(SYS_ROOT, "system/fonts")
+              have_fonts = set(os.listdir(fonts_dir)) if os.path.isdir(fonts_dir) else set()
+              miss_fonts = sorted(set(CONST["mkimage_fonts"]) - have_fonts)
+              lines.append(f"\n=== FONTS diff vs tools/mkimage.py ({len(CONST['mkimage_fonts'])} expected) ===")
+              lines.append(f"Present: {len(have_fonts)} total in /system/fonts")
+              lines.append(f"Missing required fonts: {miss_fonts}")
+
+              lib64_dir = os.path.join(SYS_ROOT, "system/lib64")
+              have_lib64 = set(os.listdir(lib64_dir)) if os.path.isdir(lib64_dir) else set()
+              miss_lib64 = sorted(set(CONST["mkimage_lib64"]) - have_lib64)
+              lines.append(f"\n=== system/lib64 diff vs tools/mkimage.py ({len(CONST['mkimage_lib64'])} expected) ===")
+              lines.append(f"Missing: {miss_lib64}")
+              for extra_f in ("system/framework/org.apache.http.legacy.jar", "system/build.prop", "system/bin/linker64", "system/bin/app_process64"):
+                  fp = os.path.join(SYS_ROOT, extra_f)
+                  st = "MISSING"
+                  if os.path.islink(fp):
+                      st = f"SYMLINK -> {os.readlink(fp)}"
+                  elif os.path.isfile(fp):
+                      st = f"FILE ({os.path.getsize(fp)} bytes)"
+                  lines.append(f"  {extra_f}: {st}")
+
+              summary["highlights"]["apex"] = {
+                  "total": len(APEX_INFO), "apex": apex_n, "capex": capex_n, "dir": dir_n,
+                  "payload_fs": dict(fs_counts), "missing": missing, "added": added,
+                  "miss_fonts": miss_fonts, "miss_lib64": miss_lib64,
+              }
+              write_file("apex-inventory.txt", "\n".join(lines) + "\n")
+              return f"APEX total={len(APEX_INFO)}, .apex={apex_n}, .capex={capex_n}, missing={missing}, added={len(added)}"
+
+          CLASSPATH_JARS = []
+          def decode_classpath_pb(path):
+              pb = parse_pb(open(path, "rb").read())
+              enum_map = {0: "UNKNOWN", 1: "BOOTCLASSPATH", 2: "SYSTEMSERVERCLASSPATH", 3: "DEX2OATBOOTCLASSPATH", 4: "STANDALONE_SYSTEMSERVER_JARS"}
+              out = []
+              for wtype, raw in pb.get(1, []):
+                  if wtype != "bytes":
+                      continue
+                  j = parse_pb(raw)
+                  jpath = j[1][0][1].decode("utf-8", "replace") if 1 in j else ""
+                  cp_val = j[2][0][1] if 2 in j else 0
+                  min_sdk = j[3][0][1].decode("utf-8", "replace") if 3 in j else ""
+                  max_sdk = j[4][0][1].decode("utf-8", "replace") if 4 in j else ""
+                  out.append((enum_map.get(cp_val, str(cp_val)), jpath, min_sdk, max_sdk))
+              return out
+
+          def section_classpath():
+              lines = []
+              cp_entries = collections.defaultdict(list)
+              # 1) init.environ.rc exports
+              for fn in sorted(os.listdir(OUT)):
+                  if fn.startswith("rc-"):
+                      txt = open(os.path.join(OUT, fn), encoding="utf-8", errors="replace").read()
+                      lines.append(f"=== {fn} ===")
+                      for ln in txt.splitlines():
+                          if any(k in ln for k in ("BOOTCLASSPATH", "SYSTEMSERVERCLASSPATH", "STANDALONE_SYSTEMSERVER", "ANDROID_")):
+                              lines.append("  " + ln)
+              # 2) *.pb under etc/classpaths in SYS_ROOT and APEX_OUT
+              pb_files = []
+              for root_label, base_dir in (("sys", SYS_ROOT), ("apex", APEX_OUT)):
+                  for r, _, fs in os.walk(base_dir):
+                      for f in sorted(fs):
+                          if f.endswith(".pb") and "classpaths" in r:
+                              pb_files.append((root_label, base_dir, os.path.join(r, f)))
+              lines.append(f"\n=== Classpath protobuf files ({len(pb_files)}) ===")
+              for label, bdir, p in pb_files:
+                  rel = os.path.relpath(p, bdir)
+                  lines.append(f"  [{label}] {rel}")
+                  try:
+                      ents = decode_classpath_pb(p)
+                      for cp_name, jpath, min_s, max_s in ents:
+                          lines.append(f"    {cp_name}: {jpath} (min={min_s or '-'}, max={max_s or '-'})")
+                          cp_entries[cp_name].append(jpath.lstrip("/"))
+                  except Exception as e:
+                      lines.append(f"    DECODE ERROR: {e}")
+
+              # 3) All JARs + dex/vdex/odex/art files in system/framework, system_ext/framework, product/framework, apex/*/javalib
+              all_jars = []
+              other_oat = []
+              for base_name, base_dir, sub_globs in [
+                  ("system/framework", os.path.join(SYS_ROOT, "system/framework"), True),
+                  ("system_ext/framework", os.path.join(SYS_ROOT, "system_ext/framework"), True),
+                  ("product/framework", os.path.join(SYS_ROOT, "product/framework"), True),
+              ]:
+                  if os.path.isdir(base_dir):
+                      for r, _, fs in os.walk(base_dir):
+                          for f in sorted(fs):
+                              full = os.path.join(r, f)
+                              rel = os.path.relpath(full, SYS_ROOT)
+                              if f.endswith(".jar"):
+                                  all_jars.append((rel, full))
+                              elif f.endswith((".vdex", ".odex", ".art")):
+                                  other_oat.append(rel)
+              for m in sorted(os.listdir(APEX_OUT)):
+                  jl = os.path.join(APEX_OUT, m, "javalib")
+                  if os.path.isdir(jl):
+                      for r, _, fs in os.walk(jl):
+                          for f in sorted(fs):
+                              full = os.path.join(r, f)
+                              rel = "apex/" + os.path.relpath(full, APEX_OUT)
+                              if f.endswith(".jar"):
+                                  all_jars.append((rel, full))
+                              elif f.endswith((".vdex", ".odex", ".art")):
+                                  other_oat.append(rel)
+
+              lines.append(f"\n=== All discovered JARs ({len(all_jars)}) ===")
+              dex_versions = collections.Counter()
+              jar_dex_info = {}
+              for rel, full in all_jars:
+                  dex_list = []
+                  try:
+                      with zipfile.ZipFile(full) as z:
+                          for n in sorted(z.namelist()):
+                              if n.endswith(".dex"):
+                                  magic = z.read(n)[:8]
+                                  ms = magic.replace(b"\n", b"\\n").replace(b"\0", b"\\0").decode("ascii", "replace")
+                                  dex_versions[ms] += 1
+                                  dex_list.append((n, z.getinfo(n).file_size, ms))
+                  except Exception as e:
+                      dex_list = [("ERR", 0, str(e))]
+                  jar_dex_info[rel] = (full, dex_list)
+                  dsum = f"{len(dex_list)} dex ({','.join(set(x[2] for x in dex_list))})" if dex_list else "NO DEX (preopted?)"
+                  lines.append(f"  {rel:<72} {os.path.getsize(full):>10} B  {dsum}")
+              lines.append(f"\nDEX magic counts across JARs: {dict(dex_versions)}")
+              lines.append(f"Other .vdex/.odex/.art files ({len(other_oat)}): sample={other_oat[:25]}")
+
+              # 4) Diff against tools/mkimage.py JARS (API 30)
+              have_rel = set(jar_dex_info.keys())
+              api30_jars = CONST["mkimage_jars"]
+              api30_set = set(api30_jars)
+              bcp_pb = set(cp_entries.get("BOOTCLASSPATH", [])) | set(cp_entries.get("DEX2OATBOOTCLASSPATH", []))
+              sscp_pb = set(cp_entries.get("SYSTEMSERVERCLASSPATH", []))
+              ss_stand = set(cp_entries.get("STANDALONE_SYSTEMSERVER_JARS", []))
+
+              lines.append("\n=== Diff vs tools/mkimage.py JARS (API 30, 20 entries) ===")
+              miss_j = [j for j in api30_jars if j not in have_rel]
+              pres_j = [j for j in api30_jars if j in have_rel]
+              new_bcp = sorted(bcp_pb - api30_set)
+              gone_bcp = sorted(api30_set - bcp_pb) if bcp_pb else []
+              lines.append(f"Present from API 30 JARS ({len(pres_j)}/{len(api30_jars)}): {pres_j}")
+              lines.append(f"MISSING from API 30 JARS ({len(miss_j)}): {miss_j}")
+              lines.append(f"PB BOOTCLASSPATH+DEX2OAT ({len(bcp_pb)}): {sorted(bcp_pb)}")
+              lines.append(f"NEW in API 32 PB BOOTCLASSPATH vs API 30 JARS ({len(new_bcp)}): {new_bcp}")
+              if gone_bcp:
+                  lines.append(f"In API 30 JARS but NOT in API 32 PB BOOTCLASSPATH ({len(gone_bcp)}): {gone_bcp}")
+              lines.append(f"PB SYSTEMSERVERCLASSPATH ({len(sscp_pb)}): {sorted(sscp_pb)}")
+              lines.append(f"PB STANDALONE_SYSTEMSERVER_JARS ({len(ss_stand)}): {sorted(ss_stand)}")
+
+              # Also check init.environ.rc BOOTCLASSPATH if parsed
+              rc_bcp = []
+              for fn in sorted(os.listdir(OUT)):
+                  if fn.startswith("rc-"):
+                      txt = open(os.path.join(OUT, fn), encoding="utf-8", errors="replace").read()
+                      for m in re.finditer(r"export\s+(BOOTCLASSPATH|DEX2OATBOOTCLASSPATH|SYSTEMSERVERCLASSPATH)\s+(\S+)", txt):
+                          lines.append(f"RC {m.group(1)}: {m.group(2)}")
+                          if m.group(1) == "BOOTCLASSPATH":
+                              rc_bcp = [x.lstrip("/") for x in m.group(2).split(":") if x]
+
+              lines.append(f"\n=== core/src/a64/proc.rs ENV (API 30) ===\n  " + "\n  ".join(CONST["proc_env"]))
+
+              # Choose JARs to feed into dexstub.py:
+              # Prefer union of API 30 JARS present + PB BOOTCLASSPATH + PB SYSTEMSERVERCLASSPATH + rc BOOTCLASSPATH + core system/framework framework*.jar
+              want_order = []
+              seen_w = set()
+              for j in list(api30_jars) + sorted(bcp_pb) + sorted(sscp_pb) + rc_bcp:
+                  if j in jar_dex_info and j not in seen_w:
+                      want_order.append((j, jar_dex_info[j][0]))
+                      seen_w.add(j)
+              CLASSPATH_JARS.extend(want_order)
+              lines.append(f"\nSelected {len(CLASSPATH_JARS)} JARs for dexstub.py test:")
+              for j, _ in CLASSPATH_JARS:
+                  lines.append(f"  {j}")
+
+              summary["highlights"]["classpath"] = {
+                  "total_jars": len(all_jars),
+                  "dex_versions": dict(dex_versions),
+                  "missing_api30_jars": miss_j,
+                  "new_bcp_pb": new_bcp,
+                  "pb_bcp_count": len(bcp_pb),
+                  "pb_sscp_count": len(sscp_pb),
+                  "preopted_no_dex_count": sum(1 for _, dl in jar_dex_info.values() if not dl),
+                  "oat_count": len(other_oat),
+                  "selected_for_dexstub": len(CLASSPATH_JARS),
+              }
+              write_file("classpath-inventory.txt", "\n".join(lines) + "\n")
+              return f"JARs={len(all_jars)}, missing_api30={miss_j}, new_bcp_pb={len(new_bcp)}, dex={dict(dex_versions)}"
+
+          def section_icu_tz():
+              lines = []
+              icu_files = []
+              for label, bdir in (("sys", SYS_ROOT), ("apex", APEX_OUT)):
+                  for r, _, fs in os.walk(bdir):
+                      for f in sorted(fs):
+                          if f.endswith(".dat") and ("icu" in r.lower() or f.startswith("icudt")):
+                              icu_files.append((label, os.path.relpath(os.path.join(r, f), bdir), os.path.join(r, f)))
+              lines.append(f"=== ICU .dat files ({len(icu_files)}) ===")
+              icu_summary = []
+              for label, rel, full in icu_files:
+                  sz = os.path.getsize(full)
+                  d = open(full, "rb").read()
+                  hs = u16(d, 0) if len(d) >= 4 else 0
+                  magic = d[2:4].hex() if len(d) >= 4 else ""
+                  is_big = d[4] if len(d) > 4 else -1
+                  charset = d[5] if len(d) > 5 else -1
+                  fmt_id = d[8:12].decode("ascii", "replace") if len(d) >= 12 else ""
+                  fmt_ver = list(d[12:16]) if len(d) >= 16 else []
+                  data_ver = list(d[16:20]) if len(d) >= 20 else []
+                  lines.append(f"\n[{label}] {rel}: {sz} bytes ({sz >> 10} KiB)")
+                  lines.append(f"  header_size={hs}, magic={magic}, isBigEndian={is_big}, charsetFamily={charset}, format={fmt_id}, fmtVer={fmt_ver}, dataVer={data_ver}")
+                  if hs and len(d) >= hs + 4:
+                      n = u32(d, hs)
+                      names = []
+                      for i in range(n):
+                          no = u32(d, hs + 4 + i * 8)
+                          e = d.index(0, hs + no)
+                          names.append(d[hs + no:e].decode("utf-8", "replace"))
+                      prefixes = collections.Counter(x.split("/", 1)[0] for x in names if "/" in x)
+                      subnames = [x.split("/", 1)[1] for x in names if "/" in x]
+                      is_sorted_sub = (subnames == sorted(subnames))
+                      translit_n = sum(1 for x in subnames if x.startswith("translit/"))
+                      cnv_n = sum(1 for x in subnames if x.endswith(".cnv"))
+                      dict_n = sum(1 for x in subnames if x.endswith(".dict"))
+                      lines.append(f"  TOC count={n}, prefixes={dict(prefixes)}")
+                      lines.append(f"  translit/={translit_n}, .cnv={cnv_n}, .dict={dict_n}, bundle.rs sorted check={is_sorted_sub}")
+                      lines.append(f"  first 10={names[:10]}")
+                      lines.append(f"  last 5={names[-5:]}")
+                      icu_summary.append((rel, sz, n, is_sorted_sub, translit_n))
+
+              # tzdata & tz_version
+              lines.append("\n=== Timezone files ===")
+              tz_files = []
+              for label, bdir in (("sys", SYS_ROOT), ("apex", APEX_OUT)):
+                  for r, _, fs in os.walk(bdir):
+                      if "tzdata" in r.lower() or "zoneinfo" in r.lower() or "/tz" in r.lower():
+                          for f in sorted(fs):
+                              full = os.path.join(r, f)
+                              rel = os.path.relpath(full, bdir)
+                              tz_files.append((label, rel, full))
+              tz_ver_found = None
+              tzdata_hdr = None
+              for label, rel, full in tz_files:
+                  sz = os.path.getsize(full)
+                  extra = ""
+                  if os.path.basename(full) == "tz_version":
+                      extra = " CONTENT=" + repr(open(full, "rb").read(64).decode("utf-8", "replace").strip())
+                      tz_ver_found = extra
+                  elif os.path.basename(full) == "tzdata" and sz >= 24:
+                      hdr = open(full, "rb").read(24)
+                      extra = " HDR=" + repr(hdr[:12].decode("ascii", "replace")) + f" idx={struct.unpack_from('>III', hdr, 12)}"
+                      tzdata_hdr = extra
+                  lines.append(f"  [{label}] {rel} ({sz} B){extra}")
+
+              # cacerts counts
+              lines.append("\n=== CA cert stores ===")
+              for label, p in (
+                  ("apex/com.android.conscrypt/cacerts", os.path.join(APEX_OUT, "com.android.conscrypt/cacerts")),
+                  ("system/etc/security/cacerts", os.path.join(SYS_ROOT, "system/etc/security/cacerts")),
+              ):
+                  if os.path.isdir(p):
+                      lines.append(f"  {label}: {len(os.listdir(p))} files")
+                  else:
+                      lines.append(f"  {label}: MISSING")
+
+              summary["highlights"]["icu_tz"] = {
+                  "icu_files": [x[0] for x in icu_summary],
+                  "icu_details": icu_summary,
+                  "tz_version": tz_ver_found,
+                  "tzdata_hdr": tzdata_hdr,
+              }
+              write_file("icu-tz-inventory.txt", "\n".join(lines) + "\n")
+              return f"ICU={[x[0] for x in icu_summary]}, tz={tz_ver_found or tzdata_hdr}"
+
+          def dyn_syms(path):
+              rc, out, err = run_cmd([READELF, "--dyn-syms", "-W", path])
+              if rc != 0:
+                  return set(), f"readelf error: {err}"
+              defined = set()
+              undef = set()
+              for ln in out.splitlines():
+                  parts = ln.split()
+                  if len(parts) < 8 or not parts[0].endswith(":"):
+                      continue
+                  ndx, name = parts[6], parts[7]
+                  base_name = name.split("@")[0]
+                  if ndx == "UND":
+                      undef.add(name)
+                  else:
+                      defined.add(base_name)
+              return defined, undef
+
+          def readelf_dynamic(path):
+              rc, out, err = run_cmd([READELF, "-d", path])
+              return out if rc == 0 else f"ERR: {err}"
+
+          def section_conscrypt():
+              lines = []
+              cdir = os.path.join(APEX_OUT, "com.android.conscrypt/lib64")
+              if not os.path.isdir(cdir):
+                  write_file("conscrypt-boringssl.txt", f"MISSING: {cdir}\n")
+                  raise RuntimeError(f"Missing {cdir}")
+              files = sorted(os.listdir(cdir))
+              lines.append(f"Files in com.android.conscrypt/lib64: {files}\n")
+
+              all_defined = {}
+              for f in files:
+                  full = os.path.join(cdir, f)
+                  if not os.path.isfile(full):
+                      continue
+                  lines.append(f"=== {f} ({os.path.getsize(full)} bytes) ===")
+                  dyn = readelf_dynamic(full)
+                  for ln in dyn.splitlines():
+                      if any(k in ln for k in ("NEEDED", "SONAME", "RUNPATH", "RPATH")):
+                          lines.append("  " + ln.strip())
+                  raw = open(full, "rb").read()
+                  for old_s, new_s in CONST["mkimage_sonames"]:
+                      cnt_nul = raw.count(b"\0" + old_s + b"\0")
+                      cnt_any = raw.count(old_s)
+                      lines.append(f"  raw scan {old_s.decode()}: nul_delimited={cnt_nul}, any={cnt_any}")
+                  defs, undefs = dyn_syms(full)
+                  all_defined[f] = defs
+                  lines.append(f"  dyn_syms: defined={len(defs)}, undefined={len(undefs) if isinstance(undefs, set) else undefs}")
+                  if f == "libjavacrypto.so":
+                      jni_exports = sorted(s for s in defs if s.startswith("Java_") or s == "JNI_OnLoad")
+                      lines.append(f"  libjavacrypto JNI exports ({len(jni_exports)}): {jni_exports[:30]}")
+                      evp_refs = sorted(s for s in (undefs if isinstance(undefs, set) else set()) if s.startswith(("EVP_", "SSL_", "HMAC_", "EC_", "RSA_")))
+                      lines.append(f"  libjavacrypto UND crypto/ssl refs ({len(evp_refs)}): sample={evp_refs[:40]}")
+                  lines.append("")
+
+              # Check every symbol referenced in core/src/a64/jni.rs and core/src/natives/ssl.rs
+              lc_syms = all_defined.get("libcrypto.so", set())
+              ls_syms = all_defined.get("libssl.so", set())
+              lj_syms = all_defined.get("libjavacrypto.so", set())
+              combined_crypto = lc_syms | ls_syms
+
+              jni_check = ["EVP_md5", "EVP_sha1", "EVP_sha224", "EVP_sha256", "EVP_sha384", "EVP_sha512", "EVP_MD_CTX_create", "EVP_CIPHER_CTX_new", "EVP_DigestSignInit", "EVP_DigestVerifyInit", "EVP_DigestInit_ex", "EVP_CipherInit_ex", "EVP_PKEY_CTX_set_rsa_mgf1_md", "EVP_PKEY_CTX_set_rsa_oaep_md"]
+              lines.append("=== Explicit check of core/src/a64/jni.rs Conscrypt/BoringSSL symbols ===")
+              missing_jni_syms = []
+              for s in jni_check:
+                  in_lc = s in lc_syms
+                  in_ls = s in ls_syms
+                  in_lj = s in lj_syms
+                  st = "OK" if (in_lc or in_ls) else "MISSING_IN_LIBCRYPTO_LIBSSL"
+                  if not (in_lc or in_ls):
+                      missing_jni_syms.append(s)
+                  lines.append(f"  {s:<36} libcrypto={in_lc} libssl={in_ls} libjavacrypto={in_lj} -> {st}")
+
+              # Also check strings in libjavacrypto.so for EVP_DigestSignInit / EVP_CipherInit_ex / NativeCrypto method names
+              lj_raw = open(os.path.join(cdir, "libjavacrypto.so"), "rb").read() if os.path.isfile(os.path.join(cdir, "libjavacrypto.so")) else b""
+              lines.append("\n=== Check core/src/natives/ssl.rs NativeCrypto method names in libjavacrypto.so strings ===")
+              miss_ssl_str = []
+              for m in CONST["ssl_natives"]:
+                  hit = (b"\0" + m.encode() + b"\0") in lj_raw or (m.encode() in lj_raw)
+                  if not hit:
+                      miss_ssl_str.append(m)
+                  lines.append(f"  {m:<40} in_libjavacrypto_strings={hit}")
+
+              # Check BoringSSL strings/version clues in libcrypto.so
+              lc_raw = open(os.path.join(cdir, "libcrypto.so"), "rb").read() if os.path.isfile(os.path.join(cdir, "libcrypto.so")) else b""
+              bssl_hits = sorted(set(x.decode("ascii", "replace") for x in re.findall(rb"BoringSSL[ -~]{0,40}|OPENSSL_internal", lc_raw)))[:15]
+              lines.append(f"\nBoringSSL clues in libcrypto.so: {bssl_hits}")
+
+              # Check libandroidicu.so
+              lines.append("\n=== libandroidicu.so locations ===")
+              aic_hits = []
+              for label, bdir in (("sys", SYS_ROOT), ("apex", APEX_OUT)):
+                  for r, _, fs in os.walk(bdir):
+                      if "libandroidicu.so" in fs:
+                          full = os.path.join(r, "libandroidicu.so")
+                          rel = os.path.relpath(full, bdir)
+                          aic_hits.append(f"[{label}] {rel}")
+                          lines.append(f"  [{label}] {rel} ({os.path.getsize(full)} bytes)")
+                          for ln in readelf_dynamic(full).splitlines():
+                              if any(k in ln for k in ("NEEDED", "SONAME")):
+                                  lines.append("    " + ln.strip())
+
+              summary["highlights"]["conscrypt"] = {
+                  "files": files,
+                  "missing_jni_syms": missing_jni_syms,
+                  "missing_ssl_native_strings": miss_ssl_str,
+                  "libandroidicu": aic_hits,
+              }
+              write_file("conscrypt-boringssl.txt", "\n".join(lines) + "\n")
+              return f"files={files}, missing_jni_syms={missing_jni_syms}, missing_ssl_str={len(miss_ssl_str)}"
+
+          def section_bionic():
+              lines = []
+              # linker64
+              l64_sys = os.path.join(SYS_ROOT, "system/bin/linker64")
+              l64_apex = os.path.join(APEX_OUT, "com.android.runtime/bin/linker64")
+              lines.append("=== linker64 ===")
+              for label, p in (("system/bin/linker64", l64_sys), ("apex/com.android.runtime/bin/linker64", l64_apex)):
+                  if os.path.islink(p):
+                      lines.append(f"  {label}: SYMLINK -> {os.readlink(p)}")
+                  elif os.path.isfile(p):
+                      lines.append(f"  {label}: FILE ({os.path.getsize(p)} bytes)")
+                  else:
+                      lines.append(f"  {label}: MISSING")
+              l64 = l64_apex if os.path.isfile(l64_apex) else l64_sys
+              ldefs, _ = dyn_syms(l64)
+              loader_syms = sorted(s for s in ldefs if s.startswith("__loader_"))
+              lines.append(f"  linker64 __loader_* exports ({len(loader_syms)}): {loader_syms}")
+              lines.append("  core/src/a64/jni.rs required linker syms:")
+              miss_loader = []
+              for s in CONST["jni_linker_syms"]:
+                  ok = s in ldefs
+                  if not ok:
+                      miss_loader.append(s)
+                  lines.append(f"    {s}: {ok}")
+
+              # bionic libs
+              bdir = os.path.join(APEX_OUT, "com.android.runtime/lib64/bionic")
+              lines.append(f"\n=== bionic dir: apex/com.android.runtime/lib64/bionic ===")
+              bionic_files = sorted(os.listdir(bdir)) if os.path.isdir(bdir) else []
+              lines.append(f"  files: {bionic_files}")
+              for f in ("libc.so", "libm.so", "libdl.so", "libdl_android.so"):
+                  sp = os.path.join(SYS_ROOT, "system/lib64", f)
+                  if os.path.islink(sp):
+                      lines.append(f"  system/lib64/{f}: SYMLINK -> {os.readlink(sp)}")
+                  elif os.path.isfile(sp):
+                      lines.append(f"  system/lib64/{f}: FILE ({os.path.getsize(sp)} bytes)")
+                  else:
+                      lines.append(f"  system/lib64/{f}: MISSING")
+
+              libc_vers = []
+              all_vers = {}
+              for f in bionic_files:
+                  if not f.endswith(".so"):
+                      continue
+                  full = os.path.join(bdir, f)
+                  rc, vout, _ = run_cmd([READELF, "--version-info", "-W", full])
+                  vers = sorted(set(re.findall(r"Name:\s*(LIBC\S*)", vout))) if rc == 0 else []
+                  all_vers[f] = vers
+                  if f == "libc.so":
+                      libc_vers = vers
+                  lines.append(f"\n--- {f} ({os.path.getsize(full)} bytes) ---")
+                  lines.append(f"  LIBC* symbol versions: {vers}")
+                  for ln in readelf_dynamic(full).splitlines():
+                      if any(k in ln for k in ("NEEDED", "SONAME")):
+                          lines.append("  " + ln.strip())
+
+              # libc.so key symbol checks + disassembly of pthread_*specific / pthread_key_* / gettid
+              libc = os.path.join(bdir, "libc.so")
+              if os.path.isfile(libc):
+                  cdefs, _ = dyn_syms(libc)
+                  check_syms = ["pthread_getspecific", "pthread_setspecific", "pthread_key_create", "pthread_key_delete", "pthread_create", "environ", "getenv", "setenv", "putenv", "unsetenv", "clearenv", "gettid"]
+                  lines.append("\n=== libc.so key exports ===")
+                  for s in check_syms:
+                      lines.append(f"  {s}: {s in cdefs}")
+
+                  # Find symbol addresses for disassembly
+                  rc, sout, _ = run_cmd([READELF, "--dyn-syms", "-W", libc])
+                  addrs = {}
+                  for ln in sout.splitlines():
+                      parts = ln.split()
+                      if len(parts) < 8 or not parts[0].endswith(":"):
+                          continue
+                      name = parts[7].split("@")[0]
+                      if name in ("pthread_getspecific", "pthread_setspecific", "pthread_key_create", "pthread_key_delete", "gettid") and parts[6] != "UND":
+                          try:
+                              val = int(parts[1], 16)
+                              sz = int(parts[2], 0)
+                              addrs[name] = (val, sz)
+                          except ValueError:
+                              pass
+                  lines.append(f"\n=== Disassembly clues ({OBJDUMP_A64}) for bionic_tls / PTHREAD_KEYS_MAX / pthread_internal_t ===")
+                  lines.append("(Compare vs core/src/a64/proc.rs:690 [tls-8], 130 keys; core/src/a64/own.rs:14 PLACE=56; core/src/a64/child.rs:60,67 [tls+8]+20, +32/+40)")
+                  for name, (val, sz) in sorted(addrs.items()):
+                      stop = val + max(sz, 16)
+                      rc, dout, derr = run_cmd([OBJDUMP_A64, "-d", f"--start-address={hex(val)}", f"--stop-address={hex(stop)}", libc])
+                      lines.append(f"\n--- {name} @ {hex(val)} size={sz} ---")
+                      lines.append(dout if rc == 0 else f"objdump ERR: {derr}")
+
+              # linkerconfig preview
+              lc_dir = os.path.join(SYS_ROOT, "linkerconfig")
+              if os.path.isdir(lc_dir):
+                  lines.append(f"\n=== /linkerconfig files: {sorted(os.listdir(lc_dir))} ===")
+              ec_dir = os.path.join(SYS_ROOT, "system/etc/linkerconfig")
+              if os.path.isdir(ec_dir):
+                  lines.append(f"=== /system/etc/linkerconfig files: {sorted(os.listdir(ec_dir))} ===")
+
+              summary["highlights"]["bionic"] = {
+                  "missing_loader_syms": miss_loader,
+                  "libc_versions": libc_vers,
+                  "bionic_versions": all_vers,
+                  "bionic_files": bionic_files,
+              }
+              write_file("bionic-linker.txt", "\n".join(lines) + "\n")
+              return f"missing_loader={miss_loader}, libc_versions={libc_vers}"
+
+          def section_dexstub_and_javac():
+              dex_dir = os.path.join(WORK, "fw_dex")
+              shutil.rmtree(dex_dir, ignore_errors=True)
+              os.makedirs(dex_dir)
+              dex_files = []
+              log = []
+              for idx, (rel, full) in enumerate(CLASSPATH_JARS):
+                  tag = re.sub(r"[^A-Za-z0-9_.-]", "_", rel)
+                  with zipfile.ZipFile(full) as z:
+                      for n in sorted(z.namelist()):
+                          if n.endswith(".dex"):
+                              dst = os.path.join(dex_dir, f"{idx:02d}_{tag}_{n.replace('/', '_')}")
+                              b = z.read(n)
+                              with open(dst, "wb") as o:
+                                  o.write(b)
+                              magic = b[:8].replace(b"\n", b"\\n").replace(b"\0", b"\\0").decode("ascii", "replace")
+                              dex_files.append(dst)
+                              log.append(f"  {os.path.basename(dst)} ({len(b)} B, magic={magic})")
+
+              fwstubs = os.path.join(WORK, "fwstubs.jar")
+              dexstub_py = os.path.join(REPO, "tools/dev/dexstub.py")
+              log.insert(0, f"Extracted {len(dex_files)} .dex files from {len(CLASSPATH_JARS)} JARs:")
+              cmd = [sys.executable, dexstub_py, fwstubs] + dex_files
+              log.append(f"\nRunning: python3 tools/dev/dexstub.py fwstubs.jar <{len(dex_files)} dex files>")
+              rc, out, err = run_cmd(cmd, timeout=180)
+              log.append(f"dexstub exit={rc}")
+              log.append(f"STDOUT:\n{out}")
+              log.append(f"STDERR:\n{err}")
+              fw_classes = 0
+              if os.path.isfile(fwstubs):
+                  with zipfile.ZipFile(fwstubs) as z:
+                      fw_classes = len(z.namelist())
+                  log.append(f"fwstubs.jar size={os.path.getsize(fwstubs)} bytes, entries={fw_classes}")
+              write_file("dexstub-log.txt", "\n".join(log) + "\n")
+
+              if rc != 0 or not os.path.isfile(fwstubs):
+                  summary["highlights"]["javac"] = {"dexstub_rc": rc, "fwstubs_classes": fw_classes, "javac_ran": False}
+                  raise RuntimeError(f"dexstub.py failed (rc={rc}); see dexstub-log.txt")
+
+              # Collect Java files matching java/build.sh AND java/tinydroid/*.java
+              java_root = os.path.join(REPO, "java")
+              all_java = sorted(
+                  os.path.join(r, f)
+                  for r, _, fs in os.walk(java_root)
+                  for f in fs if f.endswith(".java")
+              )
+              td_java = sorted(p for p in all_java if os.path.dirname(p) == os.path.join(java_root, "tinydroid"))
+              classes_out = os.path.join(WORK, "javac_out")
+              shutil.rmtree(classes_out, ignore_errors=True)
+              os.makedirs(classes_out)
+
+              jcmd = [
+                  "javac", "-nowarn", "-g:source,lines", "--release", "8",
+                  "-Xmaxerrs", "10000",
+                  "-cp", f"{fwstubs}:{ANDROID_JAR}",
+                  "-d", classes_out,
+              ] + all_java
+              rc_j, jout, jerr = run_cmd(jcmd, timeout=180)
+              combined = (jout + ("\n" if jout and jerr else "") + jerr)
+              write_file("javac-errors.txt", f"COMMAND: javac -nowarn -g:source,lines --release 8 -Xmaxerrs 10000 -cp fwstubs.jar:android-32.jar -d <tmp> <{len(all_java)} files>\nEXIT_CODE: {rc_j}\n\n{combined}")
+
+              # Parse errors cleanly
+              err_re = re.compile(r"^(.+?):(\d+): error: (.*)$")
+              errors = []
+              cur = None
+              for ln in combined.splitlines():
+                  m = err_re.match(ln)
+                  if m:
+                      if cur:
+                          errors.append(cur)
+                      rel_f = os.path.relpath(m.group(1), REPO)
+                      cur = {"file": rel_f, "line": int(m.group(2)), "msg": m.group(3), "detail": []}
+                  elif cur is not None:
+                      if re.match(r"^\d+ errors?$", ln.strip()):
+                          errors.append(cur)
+                          cur = None
+                      else:
+                          cur["detail"].append(ln)
+              if cur:
+                  errors.append(cur)
+
+              by_file = collections.Counter(e["file"] for e in errors)
+              by_kind = collections.Counter()
+              by_sym = collections.Counter()
+              for e in errors:
+                  msg = e["msg"]
+                  if msg.startswith("cannot find symbol"):
+                      by_kind["cannot find symbol"] += 1
+                      sym_ln = next((d.strip() for d in e["detail"] if d.strip().startswith("symbol:")), "")
+                      loc_ln = next((d.strip() for d in e["detail"] if d.strip().startswith("location:")), "")
+                      by_sym[f"{sym_ln} [{loc_ln}]"] += 1
+                  elif "cannot be applied to given types" in msg:
+                      by_kind["signature mismatch (cannot be applied)"] += 1
+                  elif "incompatible types" in msg:
+                      by_kind["incompatible types"] += 1
+                  elif "does not override or implement" in msg:
+                      by_kind["does not override"] += 1
+                  elif "is not abstract and does not override" in msg:
+                      by_kind["missing abstract override"] += 1
+                  elif "has private access" in msg or "is not public" in msg or "protected access" in msg:
+                      by_kind["visibility/access change"] += 1
+                  elif "package " in msg and "does not exist" in msg:
+                      by_kind["missing package"] += 1
+                  elif "cannot assign a value to final variable" in msg:
+                      by_kind["final variable"] += 1
+                  elif "unreported exception" in msg:
+                      by_kind["checked exception change"] += 1
+                  else:
+                      by_kind[msg[:60]] += 1
+
+              # Also run javac on java/tinydroid/*.java alone for exact comparison
+              shutil.rmtree(classes_out, ignore_errors=True)
+              os.makedirs(classes_out)
+              jcmd_td = [
+                  "javac", "-nowarn", "-g:source,lines", "--release", "8",
+                  "-Xmaxerrs", "10000",
+                  "-cp", f"{fwstubs}:{ANDROID_JAR}",
+                  "-d", classes_out,
+              ] + td_java
+              rc_td, tdo, tde = run_cmd(jcmd_td, timeout=180)
+              td_comb = tdo + ("\n" if tdo and tde else "") + tde
+              td_err_count = sum(1 for ln in td_comb.splitlines() if err_re.match(ln))
+              write_file("javac-tinydroid-only.txt", f"FILES: {len(td_java)}\nEXIT_CODE: {rc_td}\nERROR_LINES: {td_err_count}\n\n{td_comb}")
+
+              summary["highlights"]["javac"] = {
+                  "dexstub_rc": rc,
+                  "fwstubs_classes": fw_classes,
+                  "javac_ran": True,
+                  "all_java_files": len(all_java),
+                  "all_java_rc": rc_j,
+                  "all_java_errors": len(errors),
+                  "td_java_files": len(td_java),
+                  "td_java_rc": rc_td,
+                  "td_java_errors": td_err_count,
+                  "by_file": by_file.most_common(25),
+                  "by_kind": by_kind.most_common(20),
+                  "top_symbols": by_sym.most_common(30),
+              }
+              return f"fwstubs={fw_classes} classes, javac(all {len(all_java)}) rc={rc_j} errors={len(errors)}, javac(tinydroid {len(td_java)}) rc={rc_td} errors={td_err_count}"
+
+          safe_section("1. Unpack system image partitions", section_unpack)
+          safe_section("2. APEX inventory & API 30 diff", section_apex)
+          safe_section("3. Classpath / BOOTCLASSPATH & JARs diff", section_classpath)
+          safe_section("4. ICU & tzdata & cacerts", section_icu_tz)
+          safe_section("5. Conscrypt & BoringSSL & libandroidicu", section_conscrypt)
+          safe_section("6. Bionic linker64 & libc.so symbol versions / TLS clues", section_bionic)
+          safe_section("7. dexstub.py & javac vs API 32 fwstubs.jar", section_dexstub_and_javac)
+
+          # --- Build consolidated Markdown report ---
+          md = []
+          md.append("# Android 12L (API 32) Probe Report")
+          md.append("")
+          md.append("- Source image: `arm64-v8a-32_r01.zip` (`aosp_atd`, sha1 verified)")
+          md.append("- Repo baseline: `zhinea/tinydroid` `main` (Android 11 / API 30)")
+          md.append("")
+          md.append("## Section Status")
+          md.append("| Section | Status | Summary |")
+          md.append("|---|---|---|")
+          for name, st, msg in summary["sections"]:
+              md.append(f"| {name} | **{st}** | {msg.replace('|', '/')} |")
+          md.append("")
+
+          dl = os.path.join(OUT, "downloads.txt")
+          if os.path.isfile(dl):
+              md.append("## Downloads & Checksums")
+              md.append("```text\n" + open(dl, encoding="utf-8", errors="replace").read().strip() + "\n```")
+              md.append("")
+
+          if "apex" in summary["highlights"]:
+              a = summary["highlights"]["apex"]
+              md.append("## APEX Diff vs `tools/dev/sysroot.py`")
+              md.append(f"- Total entries: **{a['total']}** (`.apex`: {a['apex']}, `.capex`: {a['capex']}, flattened dir: {a['dir']})")
+              md.append(f"- Payload filesystems: `{a['payload_fs']}`")
+              md.append(f"- Missing API 30 modules: `{a['missing']}`")
+              md.append(f"- New API 32 modules ({len(a['added'])}): `{a['added']}`")
+              md.append(f"- Missing `mkimage.py` fonts: `{a['miss_fonts']}`")
+              md.append(f"- Missing `mkimage.py` `system/lib64`: `{a['miss_lib64']}`")
+              md.append("")
+
+          if "classpath" in summary["highlights"]:
+              c = summary["highlights"]["classpath"]
+              md.append("## Classpath / `BOOTCLASSPATH` Diff vs `tools/mkimage.py`")
+              md.append(f"- Total JARs found: **{c['total_jars']}** (preopted/no-dex: **{c['preopted_no_dex_count']}**, `.vdex/.odex/.art`: **{c['oat_count']}**)")
+              md.append(f"- DEX magics: `{c['dex_versions']}`")
+              md.append(f"- Missing from API 30 `JARS`: `{c['missing_api30_jars']}`")
+              md.append(f"- Protobuf `BOOTCLASSPATH+DEX2OAT`: **{c['pb_bcp_count']}** jars; `SYSTEMSERVERCLASSPATH`: **{c['pb_sscp_count']}** jars")
+              md.append(f"- New in API 32 protobuf `BOOTCLASSPATH`: `{c['new_bcp_pb']}`")
+              md.append("")
+
+          if "icu_tz" in summary["highlights"]:
+              it = summary["highlights"]["icu_tz"]
+              md.append("## ICU & `tzdata`")
+              md.append(f"- ICU `.dat` files: `{it['icu_details']}`")
+              md.append(f"- `tz_version`: `{it['tz_version']}`")
+              md.append(f"- `tzdata` header: `{it['tzdata_hdr']}`")
+              md.append("")
+
+          if "conscrypt" in summary["highlights"]:
+              cs = summary["highlights"]["conscrypt"]
+              md.append("## Conscrypt & BoringSSL")
+              md.append(f"- Files in `com.android.conscrypt/lib64`: `{cs['files']}`")
+              md.append(f"- Missing `core/src/a64/jni.rs` symbols in `libcrypto.so`/`libssl.so`: `{cs['missing_jni_syms']}`")
+              md.append(f"- Missing `core/src/natives/ssl.rs` method strings in `libjavacrypto.so`: `{cs['missing_ssl_native_strings']}`")
+              md.append(f"- `libandroidicu.so` locations: `{cs['libandroidicu']}`")
+              md.append("")
+
+          if "bionic" in summary["highlights"]:
+              bn = summary["highlights"]["bionic"]
+              md.append("## Bionic / `linker64` / `libc.so`")
+              md.append(f"- Bionic files: `{bn['bionic_files']}`")
+              md.append(f"- Missing `core/src/a64/jni.rs` `__loader_android_*` symbols: `{bn['missing_loader_syms']}`")
+              md.append(f"- `libc.so` symbol versions: `{bn['libc_versions']}`")
+              md.append("- Disassembly for `bionic_tls` / `PTHREAD_KEYS_MAX` / `pthread_internal_t` saved in `bionic-linker.txt`.")
+              md.append("")
+
+          if "javac" in summary["highlights"]:
+              jv = summary["highlights"]["javac"]
+              md.append("## `dexstub.py` & `javac` Compile Check (API 32)")
+              md.append(f"- `dexstub.py` exit: `{jv['dexstub_rc']}`, `fwstubs.jar` entries: **{jv['fwstubs_classes']}**")
+              if jv.get("javac_ran"):
+                  md.append(f"- `java/**/*.java` ({jv['all_java_files']} files): exit `{jv['all_java_rc']}`, **{jv['all_java_errors']} errors**")
+                  md.append(f"- `java/tinydroid/*.java` ({jv['td_java_files']} files): exit `{jv['td_java_rc']}`, **{jv['td_java_errors']} errors**")
+                  md.append("\n### Top Error Categories\n| Category | Count |\n|---|---|")
+                  for k, v in jv["by_kind"]:
+                      md.append(f"| `{k.replace('|', '/')}` | {v} |")
+                  md.append("\n### Errors by File\n| File | Errors |\n|---|---|")
+                  for k, v in jv["by_file"]:
+                      md.append(f"| `{k}` | {v} |")
+                  if jv["top_symbols"]:
+                      md.append("\n### Top Missing Symbols\n| Symbol / Location | Count |\n|---|---|")
+                      for k, v in jv["top_symbols"]:
+                          md.append(f"| `{k.replace('|', '/')}` | {v} |")
+              md.append("")
+
+          if summary["errors"]:
+              md.append("## Probe Warnings / Partial Failures")
+              for e in summary["errors"]:
+                  md.append(f"- {e}")
+              md.append("")
+
+          md.append("Full verbatim outputs are uploaded in the `api32-probe-report` artifact.")
+          write_file("probe-report.md", "\n".join(md) + "\n")
+          print("\n".join(md))
+          PY
+          python3 "$WORK/probe_api32.py"
+
+      - name: Publish job summary
+        if: always()
+        run: |
+          if [ -f "${{ runner.temp }}/probe-out/probe-report.md" ]; then
+            cat "${{ runner.temp }}/probe-out/probe-report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "probe-report.md was not generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload probe reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api32-probe-report
+          path: ${{ runner.temp }}/probe-out/
+          retention-days: 14
+          if-no-files-found: warn
