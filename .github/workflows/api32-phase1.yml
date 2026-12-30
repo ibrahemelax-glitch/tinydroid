@@ -6,6 +6,7 @@ on:
     paths:
       - 'tools/**'
       - 'core/src/**'
+      - 'host/src/**'
       - 'java/build.sh'
       - 'tests/**'
       - '.github/workflows/api32-phase1.yml'
@@ -49,6 +50,53 @@ jobs:
           set -euo pipefail
           python3 -B tools/mkimage.py --mend image "$TOOLS/android-12L/android.jar" 2>&1 | tee "$OUT/mend-log.txt"
           ls -la image/system/framework/framework-res.apk >> "$OUT/mend-log.txt"
+          "$TOOLS/android-15/aapt2" dump badging image/system/framework/framework-res.apk | head -n 5 >> "$OUT/mend-log.txt"
+
+      - name: Verify sysroot.py apex_name() edge cases & host/mkimage JARS parity
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, sys
+          # Load varint/apex_name without triggering sysroot.main()
+          src = open("tools/dev/sysroot.py", encoding="utf-8").read().split("\nclass Disk:", 1)[0]
+          ns = {}
+          exec(src, ns)
+          apex_name = ns["apex_name"]
+          assert apex_name(b"\x0a\x10com.android.i18n") == "com.android.i18n"
+          # Skip wire types: 0 (varint), 1 (64-bit), 2 (len-delimited), 5 (32-bit) before field 1
+          msg = b"\x10\x96\x01\x19" + b"\x00" * 8 + b"\x22\x02hi\x2d\x01\x02\x03\x04\x0a\x03foo"
+          assert apex_name(msg) == "foo"
+          for bad in [
+              b"\x0a\x05abc",               # truncated field 1 bytes
+              b"\x0a",                      # truncated length varint
+              b"\x80",                      # truncated tag varint
+              b"\x80" * 11,                 # overlong varint
+              b"\x00\x01",                  # field number 0
+              b"\x11\x01\x02\x03",          # truncated wire 1 (64-bit)
+              b"\x15\x01\x02",              # truncated wire 5 (32-bit)
+              b"\x12\x05ab",                # truncated wire 2 (skipped)
+              b"\x13",                      # unsupported wire type 3
+              b"\x0a\x02\xff\xfe",          # invalid UTF-8
+              b"\x10\x01",                  # missing field 1
+          ]:
+              try:
+                  apex_name(bad)
+              except SystemExit:
+                  pass
+              else:
+                  raise AssertionError(f"apex_name accepted malformed input: {bad!r}")
+          # Check host/src/main.rs JARS matches tools/mkimage.py JARS exactly
+          mk_txt = open("tools/mkimage.py", encoding="utf-8").read()
+          m_mk = re.search(r"^JARS\s*=\s*(.*?)(?=^FONTS\s*=)", mk_txt, re.M | re.S)
+          ns_mk = {}
+          exec("JARS = " + m_mk.group(1), {}, ns_mk)
+          rs_txt = open("host/src/main.rs", encoding="utf-8").read()
+          m_rs = re.search(r"pub const JARS: &\[&str\] = &\[(.*?)\];", rs_txt, re.S)
+          assert m_rs, "host/src/main.rs JARS not found"
+          rs_jars = [s.lstrip("/") for s in re.findall(r'"([^"]+)"', m_rs.group(1))]
+          assert rs_jars == ns_mk["JARS"], f"JARS mismatch:\nrs={rs_jars}\nmk={ns_mk['JARS']}"
+          print(f"sysroot apex_name() checks OK; host/src/main.rs and mkimage.py JARS match ({len(rs_jars)} entries)")
+          PY
 
       - name: Inspect built image, NOTICE.txt (.capex), fonts.xml, ICU 68.2 & fwstubs.jar
         run: |
@@ -173,7 +221,7 @@ jobs:
           assert not unmatched, f"notices regex missed: {unmatched}"
           assert not (set(expected_kept_capex) - set(capex_refs)), f"missing kept .capex in NOTICE.txt: {set(expected_kept_capex) - set(capex_refs)}"
 
-          # 3. ICU 68.2 verification (TOC, sorted check, CLDR version from supplementalData.res)
+          # 3. ICU 68.2 verification (TOC, sorted check, ResB v2/v3 CLDR version, Unicode dataVer, tzdb)
           def read_icu(path):
               d = open(path, "rb").read()
               hs = struct.unpack_from("<H", d, 0)[0]
@@ -183,55 +231,82 @@ jobs:
                   no, do = struct.unpack_from("<II", d, hs + 4 + i * 8)
                   nm = d[hs + no:d.index(0, hs + no)].decode()
                   items.append((nm, hs + do))
-              return d, items
+              items_map = {}
+              for i, (nm, off) in enumerate(items):
+                  end = items[i + 1][1] if i + 1 < len(items) else len(d)
+                  items_map[nm.split("/", 1)[1]] = d[off:end]
+              return d, items, items_map
 
-          def read_res_string_by_key(res_bytes, target_key):
-              try:
-                  hs = struct.unpack_from("<H", res_bytes, 0)[0]
-                  body = res_bytes[hs:]
-                  fmt = res_bytes[12:16]
-                  root_res = struct.unpack_from("<I", body, 0)[0]
-                  def cstr(off):
-                      end = body.index(0, off)
-                      return body[off:end].decode("ascii", "replace")
-                  def res_type(r): return r >> 28
-                  def res_off(r): return (r & 0x0fffffff) * 4
-                  t = res_type(root_res)
-                  if t not in (2, 4, 5):
-                      return f"unexpected root_res={hex(root_res)} fmt={fmt}"
-                  o = res_off(root_res)
-                  if t == 2:
-                      cnt = struct.unpack_from("<H", body, o)[0]
-                      keys = [cstr(struct.unpack_from("<H", body, o + 2 + i * 2)[0]) for i in range(cnt)]
-                      vals_off = o + 2 + cnt * 2 + (2 if cnt % 2 == 0 else 0)
-                  else:
-                      cnt = struct.unpack_from("<I", body, o)[0]
-                      keys = [cstr(struct.unpack_from("<I", body, o + 4 + i * 4)[0]) for i in range(cnt)]
-                      vals_off = o + 4 + cnt * 4
-                  if target_key not in keys:
-                      return f"{target_key} not in top keys (fmt={fmt}, n={cnt})"
-                  vr = struct.unpack_from("<I", body, vals_off + keys.index(target_key) * 4)[0]
-                  if res_type(vr) == 0:
-                      so = res_off(vr)
-                      slen = struct.unpack_from("<I", body, so)[0]
-                      return body[so + 4:so + 4 + slen * 2].decode("utf-16le", "replace")
-                  if res_type(vr) == 6:
-                      so = (vr & 0x0fffffff) * 2
-                      first = struct.unpack_from("<H", body, so)[0]
-                      if first < 0xd800:
-                          end = so
-                          while struct.unpack_from("<H", body, end)[0] != 0:
-                              end += 2
-                          return body[so:end].decode("utf-16le", "replace")
-                      return f"string-v2 marker={hex(first)}"
-                  return f"vr={hex(vr)} type={res_type(vr)}"
-              except Exception as e:
-                  return f"parse_error: {e}"
+          def u16(b, o): return struct.unpack_from("<H", b, o)[0]
+          def u32(b, o): return struct.unpack_from("<I", b, o)[0]
+          def cstr(b, o): return b[o:b.index(0, o)]
+
+          class ResBundle:
+              # Mirrors core/src/natives/bundle.rs
+              def __init__(self, items_map, name):
+                  f = items_map[name + ".res"]
+                  self.d = f[u16(f, 0):]
+                  n = u32(self.d, 4) & 255
+                  top = u32(self.d, 8) * 4
+                  att = u32(self.d, 24) if n > 5 else 0
+                  self.keys = top if top > 4 + n * 4 else 0
+                  self.units = top
+                  self.limit = (u32(self.d, 4) >> 8) | ((att & 0xf000) << 12)
+                  self.limit16 = att >> 16
+                  self.pool = None
+                  if (att & 4) != 0 and name != "pool":
+                      p = ResBundle(items_map, "pool")
+                      self.pool = (p.d, 4 + (u32(p.d, 4) & 255) * 4, p.units)
+              def key(self, o, wide):
+                  if wide:
+                      return cstr(self.d, o) if (o & (1 << 31)) == 0 else cstr(self.pool[0], self.pool[1] + (o & 0x7fffffff))
+                  return cstr(self.d, o) if o < self.keys else cstr(self.pool[0], self.pool[1] + o - self.keys)
+              def short(self, v):
+                  return (6 << 28) | (v if v < self.limit16 else v - self.limit16 + self.limit)
+              def get(self, r, k):
+                  kb = k.encode("ascii")
+                  t, o = r >> 28, r & 0x0fffffff
+                  if t == 2 and o != 0:
+                      p = o * 4; n = u16(self.d, p)
+                      for i in range(n):
+                          if self.key(u16(self.d, p + 2 + i * 2), False) == kb:
+                              return u32(self.d, p + (1 + n + ((~n) & 1)) * 2 + i * 4)
+                  elif t == 4 and o != 0:
+                      p = o * 4; n = u32(self.d, p)
+                      for i in range(n):
+                          if self.key(u32(self.d, p + 4 + i * 4), True) == kb:
+                              return u32(self.d, p + 4 + (n + i) * 4)
+                  elif t == 5:
+                      p = self.units + o * 2; n = u16(self.d, p)
+                      for i in range(n):
+                          if self.key(u16(self.d, p + 2 + i * 2), False) == kb:
+                              return self.short(u16(self.d, p + 2 + (n + i) * 2))
+                  return None
+              def text(self, r):
+                  t, o = r >> 28, r & 0x0fffffff
+                  if t == 0 and o == 0:
+                      return ""
+                  if t in (0, 3):
+                      p = o * 4; n = u32(self.d, p)
+                      return self.d[p + 4:p + 4 + n * 2].decode("utf-16le")
+                  if t == 6:
+                      sd, p = (self.pool[0], self.pool[2] + o * 2) if o < self.limit else (self.d, self.units + (o - self.limit) * 2)
+                      f = u16(sd, p)
+                      if 0xdc00 <= f <= 0xdfee:
+                          n = f & 0x3ff; return sd[p + 2:p + 2 + n * 2].decode("utf-16le")
+                      if 0xdfef <= f <= 0xdffe:
+                          n = ((f - 0xdfef) << 16) | u16(sd, p + 2); return sd[p + 4:p + 4 + n * 2].decode("utf-16le")
+                      if f == 0xdfff:
+                          n = (u16(sd, p + 2) << 16) | u16(sd, p + 4); return sd[p + 6:p + 6 + n * 2].decode("utf-16le")
+                      end = p
+                      while u16(sd, end) != 0: end += 2
+                      return sd[p:end].decode("utf-16le")
+                  return None
 
           icu_lines = []
           for fn in ("icudt68l.dat", "world68l.dat"):
               p = os.path.join(img, "apex/com.android.i18n/etc/icu", fn)
-              d, items = read_icu(p)
+              d, items, items_map = read_icu(p)
               names = [nm.split("/", 1)[1] for nm, _ in items]
               sorted_ok = names == sorted(names)
               prefixes = sorted(set(nm.split("/", 1)[0] for nm, _ in items))
@@ -241,21 +316,29 @@ jobs:
               assert prefixes == ["icudt68l"], f"{fn} unexpected prefix: {prefixes}"
               assert not translit, f"{fn} unexpectedly kept translit/: {translit}"
               if fn == "icudt68l.dat":
-                  sup_idx = [i for i, nm in enumerate(names) if nm == "supplementalData.res"][0]
-                  start = items[sup_idx][1]
-                  end = items[sup_idx + 1][1] if sup_idx + 1 < len(items) else len(d)
-                  sup = d[start:end]
-                  cldr_ver = read_res_string_by_key(sup, "cldrVersion")
-                  # Also check raw UTF-16LE cldrVersion string / UDataInfo in case of ResB table16/table32 quirk
-                  if cldr_ver.startswith(("parse_error", "unexpected", "cldrVersion not")):
-                      idx = sup.find(b"cldrVersion\0")
-                      icu_lines.append(f"supplementalData cldrVersion literal offset={idx}")
+                  sup = items_map["supplementalData.res"]
+                  rb = ResBundle(items_map, "supplementalData")
+                  vr = rb.get(u32(rb.d, 0), "cldrVersion")
+                  assert vr is not None, "cldrVersion missing in supplementalData.res"
+                  cldr_ver = rb.text(vr)
                   icu_lines.append(f"supplementalData.res ({len(sup)} B): cldrVersion={cldr_ver!r}, fmt={sup[12:16]}, fmtVer={list(sup[16:20])}, dataVer={list(sup[20:24])}")
+                  assert cldr_ver == "38.1", f"unexpected cldrVersion in icudt68l.dat: {cldr_ver!r}"
+                  # Verify Unicode 13.0 dataVer on core ICU tables
+                  for uitem in ("uprops.icu", "unames.icu", "nfc.nrm"):
+                      dv = list(items_map[uitem][20:24])
+                      icu_lines.append(f"{uitem}: fmt={items_map[uitem][12:16]}, fmtVer={list(items_map[uitem][16:20])}, dataVer={dv}")
+                      assert dv == [13, 0, 0, 0], f"unexpected dataVer for {uitem}: {dv}"
                   # Verify required core/src items exist
                   req = ["nfc.nrm", "pnames.icu", "ubidi.icu", "ucase.icu", "ulayout.icu", "unames.icu", "uprops.icu", "coll/ucadata.icu", "brkitr/line.brk", "brkitr/char.brk", "region/en.res", "supplementalData.res"]
                   miss = [r for r in req if r not in names]
                   icu_lines.append(f"missing core/src required items in icudt68l.dat: {miss}")
                   assert not miss, f"missing required ICU items: {miss}"
+          # Verify tzdb 2021a inside built image
+          tzv = open(os.path.join(img, "apex/com.android.tzdata/etc/tz/tz_version"), encoding="ascii").read().strip()
+          tzh = open(os.path.join(img, "apex/com.android.tzdata/etc/tz/tzdata"), "rb").read(12)
+          icu_lines.append(f"tz_version={tzv!r}, tzdata_hdr={tzh!r}")
+          assert "|2021a|" in tzv, f"unexpected tz_version: {tzv!r}"
+          assert tzh == b"tzdata2021a\x00", f"unexpected tzdata header: {tzh!r}"
           # Note java/icu/translit66l.dat status
           icu_lines.append(f"repo java/icu/translit66l.dat size: {os.path.getsize('java/icu/translit66l.dat')} B (deferred to Phase 2/3)")
           write("icu-check.txt", "\n".join(icu_lines) + "\n")

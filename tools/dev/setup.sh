@@ -12,7 +12,7 @@ Google's licence for them: https://developer.android.com/studio/terms"
     read -rp "Have you read it, and do you accept it? [y/N] " a; [[ "$a" = [yY]* ]] || exit 1
 }
 mkdir -p "$TOOLS"; cd "$TOOLS"; G=https://dl.google.com/android/repository
-get() { [ -e "$2" ] && return; echo "$1"; curl -fL --retry 3 -o t.zip "$G/$1"; [ -z "$3" ] || echo "$3  t.zip" | sha1sum -c --quiet; rm -rf t.d; mkdir t.d; unzip -q t.zip -d t.d; mv t.d/* "$2"; rm -rf t.zip t.d; }
+get() { [ -e "$2" ] && return; echo "$1"; curl -fL --retry 3 -o t.zip "$G/$1"; [ -z "$3" ] || echo "$3  t.zip" | sha1sum -c --quiet || { rm -f t.zip; exit 1; }; rm -rf t.d; mkdir t.d; unzip -q t.zip -d t.d; mv t.d/* "$2"; rm -rf t.zip t.d; }
 get build-tools_r35_linux.zip android-15
 get platform-32_r01.zip android-12L afae86ed55d29733d50996ffed832f2d1bd75b9a
 get platform-tools-latest-linux.zip platform-tools

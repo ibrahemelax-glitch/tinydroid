@@ -14,6 +14,7 @@ at = lambda f, b, o=0: struct.unpack_from('<' + f, b, o)
 def varint(b, i):
     v = s = 0
     while True:
+        if i >= len(b) or s > 63: sys.exit('bad apex_manifest.pb')
         c = b[i]; i += 1; v |= (c & 127) << s; s += 7
         if c < 128: return v, i
 
@@ -21,13 +22,21 @@ def apex_name(m):
     i = 0
     while i < len(m):
         tag, i = varint(m, i); num, wire = tag >> 3, tag & 7
+        if num == 0: sys.exit('bad apex_manifest.pb')
         if wire == 0: _, i = varint(m, i)
-        elif wire == 1: i += 8
+        elif wire == 1:
+            i += 8
+            if i > len(m): sys.exit('bad apex_manifest.pb')
         elif wire == 2:
             n, i = varint(m, i)
-            if num == 1: return m[i:i + n].decode()
+            if i + n > len(m): sys.exit('bad apex_manifest.pb')
+            if num == 1:
+                try: return m[i:i + n].decode()
+                except UnicodeDecodeError: sys.exit('bad apex_manifest.pb')
             i += n
-        elif wire == 5: i += 4
+        elif wire == 5:
+            i += 4
+            if i > len(m): sys.exit('bad apex_manifest.pb')
         else: sys.exit('bad apex_manifest.pb')
     sys.exit('no name in apex_manifest.pb')
 
