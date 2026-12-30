@@ -647,29 +647,81 @@ jobs:
               lines.append(f"MISSING in API 32 ({len(missing)}): {missing}")
               lines.append(f"NEW in API 32 ({len(added)}): {added}")
 
-              # Check sysroot.py manifest byte assumption: m[2:2+m[1]].decode()
+              # Check sysroot.py manifest byte assumption: m[2:2+m[1]].decode() across ALL .apex AND .capex inner original_apex
               bad_manifest = []
+              checked_manifest = 0
               for a in APEX_INFO:
                   p = os.path.join(SYS_ROOT, a["file"])
-                  if os.path.isfile(p) and a["ext"] == ".apex":
-                      with zipfile.ZipFile(p) as z:
-                          if "apex_manifest.pb" in z.namelist():
-                              mb = z.read("apex_manifest.pb")
-                              try:
-                                  naive = mb[2:2 + mb[1]].decode()
-                                  if naive != a["manifest_name"]:
-                                      bad_manifest.append((a["file"], naive, a["manifest_name"]))
-                              except Exception as e:
-                                  bad_manifest.append((a["file"], f"EXC:{e}", a["manifest_name"]))
-              lines.append(f"\nsysroot.py naive manifest slice check mismatches: {bad_manifest}")
+                  if not os.path.isfile(p) or a["ext"] not in (".apex", ".capex"):
+                      continue
+                  def check_mb(mb, label):
+                      nonlocal checked_manifest
+                      checked_manifest += 1
+                      try:
+                          tag_ok = len(mb) >= 2 and mb[0] == 0x0A and mb[1] < 0x80
+                          naive = mb[2:2 + mb[1]].decode()
+                          if not tag_ok or naive != a["manifest_name"]:
+                              bad_manifest.append((label, f"tag={mb[:2].hex()}", naive, a["manifest_name"]))
+                      except Exception as e:
+                          bad_manifest.append((label, f"EXC:{e}", "", a["manifest_name"]))
+                  with zipfile.ZipFile(p) as z:
+                      if "apex_manifest.pb" in z.namelist():
+                          check_mb(z.read("apex_manifest.pb"), a["file"])
+                      elif "original_apex" in z.namelist():
+                          tmp_oa = os.path.join(WORK, "_chk_orig.apex")
+                          with z.open("original_apex") as src, open(tmp_oa, "wb") as dst:
+                              shutil.copyfileobj(src, dst)
+                          try:
+                              with zipfile.ZipFile(tmp_oa) as iz:
+                                  if "apex_manifest.pb" in iz.namelist():
+                                      check_mb(iz.read("apex_manifest.pb"), a["file"] + ":original_apex")
+                                  else:
+                                      bad_manifest.append((a["file"], "NO_MANIFEST_IN_ORIGINAL_APEX", "", a["manifest_name"]))
+                          finally:
+                              if os.path.exists(tmp_oa):
+                                  os.remove(tmp_oa)
+                      else:
+                          bad_manifest.append((a["file"], "NO_MANIFEST_OR_ORIGINAL_APEX", "", a["manifest_name"]))
+              lines.append(f"\nsysroot.py naive manifest slice check ({checked_manifest}/{len(APEX_INFO)} checked) mismatches: {bad_manifest}")
+
+              # Check NOTICE.txt /system/apex/ entries vs mkimage.py:309 regex (.apex only!)
+              notice_path = os.path.join(EXTRACT, "NOTICE.txt")
+              notice_apex = []
+              notice_capex = []
+              if os.path.isfile(notice_path):
+                  ntxt = open(notice_path, encoding="utf-8", errors="replace").read()
+                  notice_apex = sorted(set(re.findall(r"/system/apex/[^\s:]+\.apex", ntxt)))
+                  notice_capex = sorted(set(re.findall(r"/system/apex/[^\s:]+\.capex", ntxt)))
+              lines.append(f"\n=== NOTICE.txt /system/apex/ refs (mkimage.py:309 only matches .apex) ===")
+              lines.append(f"  .apex refs ({len(notice_apex)}): {notice_apex[:30]}")
+              lines.append(f"  .capex refs ({len(notice_capex)}): {notice_capex[:30]}")
 
               # Check fonts & system/lib64 vs mkimage.py
               fonts_dir = os.path.join(SYS_ROOT, "system/fonts")
               have_fonts = set(os.listdir(fonts_dir)) if os.path.isdir(fonts_dir) else set()
               miss_fonts = sorted(set(CONST["mkimage_fonts"]) - have_fonts)
+              roboto_noto = sorted(f for f in have_fonts if f.startswith(("Roboto", "NotoSerif", "DroidSansMono", "NotoSansSymbols")))
               lines.append(f"\n=== FONTS diff vs tools/mkimage.py ({len(CONST['mkimage_fonts'])} expected) ===")
               lines.append(f"Present: {len(have_fonts)} total in /system/fonts")
               lines.append(f"Missing required fonts: {miss_fonts}")
+              lines.append(f"Roboto/NotoSerif/DroidSansMono/NotoSansSymbols in API 32: {roboto_noto}")
+              f_lines = [f"=== /system/fonts ({len(have_fonts)} files) ==="]
+              for f in sorted(have_fonts):
+                  fp = os.path.join(fonts_dir, f)
+                  f_lines.append(f"  {f:<48} {os.path.getsize(fp):>10} B" if os.path.isfile(fp) else f"  {f} (not file)")
+              fxml_p = os.path.join(SYS_ROOT, "system/etc/fonts.xml")
+              if os.path.isfile(fxml_p):
+                  fxml = open(fxml_p, encoding="utf-8", errors="replace").read()
+                  f_lines.append("\n=== system/etc/fonts.xml (sans-serif / serif / monospace / Roboto / axis) ===")
+                  for fm in re.finditer(r'<family\b[^>]*name="(?:sans-serif|sans-serif-condensed|serif|monospace)"[^>]*>.*?</family>', fxml, re.S):
+                      f_lines.append(fm.group(0))
+                  axis_n = len(re.findall(r"<axis\b", fxml))
+                  lines.append(f"fonts.xml <axis> tags (variable fonts): {axis_n}")
+                  f_lines.append(f"\nTotal <axis> tags in fonts.xml: {axis_n}")
+                  # Save raw sans-serif-related info + Roboto mentions
+                  roboto_refs = sorted(set(re.findall(r"Roboto\S*\.(?:ttf|otf|ttc)", fxml)))
+                  lines.append(f"fonts.xml Roboto file refs: {roboto_refs}")
+              write_file("fonts-inventory.txt", "\n".join(f_lines) + "\n")
 
               lib64_dir = os.path.join(SYS_ROOT, "system/lib64")
               have_lib64 = set(os.listdir(lib64_dir)) if os.path.isdir(lib64_dir) else set()
@@ -689,11 +741,14 @@ jobs:
                   "total": len(APEX_INFO), "apex": apex_n, "capex": capex_n, "dir": dir_n,
                   "payload_fs": dict(fs_counts), "missing": missing, "added": added,
                   "miss_fonts": miss_fonts, "miss_lib64": miss_lib64,
+                  "manifest_checked": checked_manifest, "manifest_bad": len(bad_manifest),
+                  "notice_capex_count": len(notice_capex), "notice_apex_count": len(notice_apex),
               }
               write_file("apex-inventory.txt", "\n".join(lines) + "\n")
-              return f"APEX total={len(APEX_INFO)}, .apex={apex_n}, .capex={capex_n}, missing={missing}, added={len(added)}"
+              return f"APEX total={len(APEX_INFO)}, .apex={apex_n}, .capex={capex_n}, manifest_chk={checked_manifest}/{len(APEX_INFO)} bad={len(bad_manifest)}, missing={missing}, added={len(added)}"
 
           CLASSPATH_JARS = []
+          BCP_ONLY_JARS = []
           def decode_classpath_pb(path):
               pb = parse_pb(open(path, "rb").read())
               enum_map = {0: "UNKNOWN", 1: "BOOTCLASSPATH", 2: "SYSTEMSERVERCLASSPATH", 3: "DEX2OATBOOTCLASSPATH", 4: "STANDALONE_SYSTEMSERVER_JARS"}
@@ -730,7 +785,7 @@ jobs:
               lines.append(f"\n=== Classpath protobuf files ({len(pb_files)}) ===")
               for label, bdir, p in pb_files:
                   rel = os.path.relpath(p, bdir)
-                  lines.append(f"  [{label}] {rel}")
+                  lines.append(f"  [{label}] {rel} ({os.path.getsize(p)} B)")
                   try:
                       ents = decode_classpath_pb(p)
                       for cp_name, jpath, min_s, max_s in ents:
@@ -823,18 +878,26 @@ jobs:
 
               lines.append(f"\n=== core/src/a64/proc.rs ENV (API 30) ===\n  " + "\n  ".join(CONST["proc_env"]))
 
-              # Choose JARs to feed into dexstub.py:
-              # Prefer union of API 30 JARS present + PB BOOTCLASSPATH + PB SYSTEMSERVERCLASSPATH + rc BOOTCLASSPATH + core system/framework framework*.jar
-              want_order = []
-              seen_w = set()
-              for j in list(api30_jars) + sorted(bcp_pb) + sorted(sscp_pb) + rc_bcp:
+              # Build BOTH BCP-only (matching tools/dev/setup.sh + mkimage.py) and BCP+SSCP lists
+              want_bcp = []
+              seen_b = set()
+              for j in list(api30_jars) + sorted(bcp_pb) + rc_bcp:
+                  if j in jar_dex_info and j not in seen_b:
+                      want_bcp.append((j, jar_dex_info[j][0]))
+                      seen_b.add(j)
+              BCP_ONLY_JARS.extend(want_bcp)
+
+              want_order = list(want_bcp)
+              seen_w = set(seen_b)
+              for j in sorted(sscp_pb):
                   if j in jar_dex_info and j not in seen_w:
                       want_order.append((j, jar_dex_info[j][0]))
                       seen_w.add(j)
               CLASSPATH_JARS.extend(want_order)
-              lines.append(f"\nSelected {len(CLASSPATH_JARS)} JARs for dexstub.py test:")
+              lines.append(f"\nSelected {len(BCP_ONLY_JARS)} BCP-only JARs (primary, matching setup.sh/mkimage.py) and {len(CLASSPATH_JARS)} BCP+SSCP JARs for dexstub.py comparison:")
               for j, _ in CLASSPATH_JARS:
-                  lines.append(f"  {j}")
+                  tag = "BCP" if j in seen_b else "SSCP"
+                  lines.append(f"  [{tag}] {j}")
 
               summary["highlights"]["classpath"] = {
                   "total_jars": len(all_jars),
@@ -845,10 +908,50 @@ jobs:
                   "pb_sscp_count": len(sscp_pb),
                   "preopted_no_dex_count": sum(1 for _, dl in jar_dex_info.values() if not dl),
                   "oat_count": len(other_oat),
+                  "selected_bcp_for_dexstub": len(BCP_ONLY_JARS),
                   "selected_for_dexstub": len(CLASSPATH_JARS),
               }
               write_file("classpath-inventory.txt", "\n".join(lines) + "\n")
               return f"JARs={len(all_jars)}, missing_api30={miss_j}, new_bcp_pb={len(new_bcp)}, dex={dict(dex_versions)}"
+
+          def parse_udata_header(d):
+              # ICU DataHeader / UDataInfo layout (unicode/udata.h):
+              # 0..2 headerSize, 2..4 magic(0xda,0x27), 4..6 info.size, 6..8 reservedWord,
+              # 8 isBigEndian, 9 charsetFamily, 10 sizeofUChar, 11 reservedByte,
+              # 12..16 dataFormat, 16..20 formatVersion, 20..24 dataVersion
+              if len(d) < 24:
+                  return {"header_size": 0, "magic": d[2:4].hex()}
+              fmt_raw = d[12:16]
+              fmt_id = "".join(chr(b) if 32 <= b < 127 else f"\\x{b:02x}" for b in fmt_raw)
+              return {
+                  "header_size": u16(d, 0),
+                  "magic": d[2:4].hex(),
+                  "info_size": u16(d, 4),
+                  "reserved_word": u16(d, 6),
+                  "isBigEndian": d[8],
+                  "charsetFamily": d[9],
+                  "sizeofUChar": d[10],
+                  "reservedByte": d[11],
+                  "format": fmt_id,
+                  "fmtVer": list(d[16:20]),
+                  "dataVer": list(d[20:24]),
+              }
+
+          def safe_ascii(s):
+              return s.encode("ascii", "backslashreplace").decode("ascii")
+
+          def read_icu_toc(d):
+              hs = u16(d, 0) if len(d) >= 4 else 0
+              if not hs or len(d) < hs + 4:
+                  return []
+              n = u32(d, hs)
+              out = []
+              for i in range(n):
+                  no = u32(d, hs + 4 + i * 8)
+                  do = u32(d, hs + 8 + i * 8)
+                  e = d.index(0, hs + no)
+                  out.append((d[hs + no:e].decode("utf-8", "replace"), hs + do))
+              return out
 
           def section_icu_tz():
               lines = []
@@ -860,36 +963,72 @@ jobs:
                               icu_files.append((label, os.path.relpath(os.path.join(r, f), bdir), os.path.join(r, f)))
               lines.append(f"=== ICU .dat files ({len(icu_files)}) ===")
               icu_summary = []
+              icudt68_bytes = None
+              icudt68_items = {}
               for label, rel, full in icu_files:
                   sz = os.path.getsize(full)
                   d = open(full, "rb").read()
-                  hs = u16(d, 0) if len(d) >= 4 else 0
-                  magic = d[2:4].hex() if len(d) >= 4 else ""
-                  is_big = d[4] if len(d) > 4 else -1
-                  charset = d[5] if len(d) > 5 else -1
-                  fmt_id = d[8:12].decode("ascii", "replace") if len(d) >= 12 else ""
-                  fmt_ver = list(d[12:16]) if len(d) >= 16 else []
-                  data_ver = list(d[16:20]) if len(d) >= 20 else []
+                  hdr = parse_udata_header(d)
                   lines.append(f"\n[{label}] {rel}: {sz} bytes ({sz >> 10} KiB)")
-                  lines.append(f"  header_size={hs}, magic={magic}, isBigEndian={is_big}, charsetFamily={charset}, format={fmt_id}, fmtVer={fmt_ver}, dataVer={data_ver}")
-                  if hs and len(d) >= hs + 4:
-                      n = u32(d, hs)
-                      names = []
-                      for i in range(n):
-                          no = u32(d, hs + 4 + i * 8)
-                          e = d.index(0, hs + no)
-                          names.append(d[hs + no:e].decode("utf-8", "replace"))
+                  lines.append(
+                      f"  header_size={hdr['header_size']}, magic={hdr['magic']}, info_size={hdr.get('info_size')}, "
+                      f"isBigEndian={hdr.get('isBigEndian')}, charsetFamily={hdr.get('charsetFamily')}, "
+                      f"sizeofUChar={hdr.get('sizeofUChar')}, format={hdr.get('format')}, "
+                      f"fmtVer={hdr.get('fmtVer')}, dataVer={hdr.get('dataVer')}"
+                  )
+                  toc = read_icu_toc(d)
+                  if toc:
+                      names = [x[0] for x in toc]
+                      n = len(names)
                       prefixes = collections.Counter(x.split("/", 1)[0] for x in names if "/" in x)
                       subnames = [x.split("/", 1)[1] for x in names if "/" in x]
                       is_sorted_sub = (subnames == sorted(subnames))
-                      translit_n = sum(1 for x in subnames if x.startswith("translit/"))
+                      translit_items = [x for x in subnames if x.startswith("translit/")]
                       cnv_n = sum(1 for x in subnames if x.endswith(".cnv"))
                       dict_n = sum(1 for x in subnames if x.endswith(".dict"))
                       lines.append(f"  TOC count={n}, prefixes={dict(prefixes)}")
-                      lines.append(f"  translit/={translit_n}, .cnv={cnv_n}, .dict={dict_n}, bundle.rs sorted check={is_sorted_sub}")
+                      lines.append(f"  translit/={len(translit_items)} {translit_items}, .cnv={cnv_n}, .dict={dict_n}, bundle.rs sorted check={is_sorted_sub}")
                       lines.append(f"  first 10={names[:10]}")
                       lines.append(f"  last 5={names[-5:]}")
-                      icu_summary.append((rel, sz, n, is_sorted_sub, translit_n))
+                      icu_summary.append((rel, sz, n, is_sorted_sub, len(translit_items), hdr.get("dataVer")))
+                      if os.path.basename(full).startswith("icudt"):
+                          icudt68_bytes = d
+                          for idx, (nm, off) in enumerate(toc):
+                              sub = nm.split("/", 1)[1] if "/" in nm else nm
+                              end_off = toc[idx + 1][1] if idx + 1 < n else len(d)
+                              icudt68_items[sub] = d[off:end_off]
+
+              # Compare core/src required ICU items (formatVersion/dataVersion)
+              core_req = [
+                  "nfc.nrm", "pnames.icu", "ubidi.icu", "ucase.icu", "ulayout.icu",
+                  "unames.icu", "uprops.icu", "coll/ucadata.icu", "brkitr/line.brk",
+                  "brkitr/char.brk", "region/en.res",
+                  "translit/el.res", "translit/en.res", "translit/root.res",
+              ]
+              missing_icu_req = []
+              if icudt68_bytes is not None:
+                  lines.append("\n=== core/src required ICU items & UDataInfo ===")
+                  for item_nm in core_req:
+                      blob = icudt68_items.get(item_nm)
+                      if blob is None:
+                          missing_icu_req.append(item_nm)
+                          lines.append(f"  {item_nm:<24} MISSING")
+                      else:
+                          ih = parse_udata_header(blob)
+                          lines.append(f"  {item_nm:<24} {len(blob):>8} B  magic={ih['magic']} fmt={ih.get('format')} fmtVer={ih.get('fmtVer')} dataVer={ih.get('dataVer')}")
+
+              # Compare repo java/icu/translit66l.dat against API 32 icudt68l.dat
+              tr_path = os.path.join(REPO, "java/icu/translit66l.dat")
+              if os.path.isfile(tr_path):
+                  td = open(tr_path, "rb").read()
+                  th = parse_udata_header(td)
+                  ttoc = read_icu_toc(td)
+                  lines.append(f"\n=== Repo java/icu/translit66l.dat ({len(td)} B) vs icudt68l.dat ===")
+                  lines.append(f"  header_size={th['header_size']}, magic={th['magic']}, info_size={th.get('info_size')}, fmt={th.get('format')}, fmtVer={th.get('fmtVer')}, dataVer={th.get('dataVer')}")
+                  for idx, (nm, off) in enumerate(ttoc):
+                      end_off = ttoc[idx + 1][1] if idx + 1 < len(ttoc) else len(td)
+                      ih = parse_udata_header(td[off:end_off])
+                      lines.append(f"  {nm:<32} {end_off-off:>8} B  fmt={ih.get('format')} fmtVer={ih.get('fmtVer')} dataVer={ih.get('dataVer')}")
 
               # tzdata & tz_version
               lines.append("\n=== Timezone files ===")
@@ -929,11 +1068,12 @@ jobs:
               summary["highlights"]["icu_tz"] = {
                   "icu_files": [x[0] for x in icu_summary],
                   "icu_details": icu_summary,
+                  "missing_icu_req": missing_icu_req,
                   "tz_version": tz_ver_found,
                   "tzdata_hdr": tzdata_hdr,
               }
-              write_file("icu-tz-inventory.txt", "\n".join(lines) + "\n")
-              return f"ICU={[x[0] for x in icu_summary]}, tz={tz_ver_found or tzdata_hdr}"
+              write_file("icu-tz-inventory.txt", "\n".join(safe_ascii(l) for l in lines) + "\n")
+              return f"ICU={[x[0] for x in icu_summary]}, missing_core_req={missing_icu_req}, tz={tz_ver_found or tzdata_hdr}"
 
           def dyn_syms(path):
               rc, out, err = run_cmd([READELF, "--dyn-syms", "-W", path])
@@ -991,13 +1131,14 @@ jobs:
                       lines.append(f"  libjavacrypto UND crypto/ssl refs ({len(evp_refs)}): sample={evp_refs[:40]}")
                   lines.append("")
 
-              # Check every symbol referenced in core/src/a64/jni.rs and core/src/natives/ssl.rs
+              # Check every symbol referenced in core/src/a64/jni.rs (extracted dynamically!)
               lc_syms = all_defined.get("libcrypto.so", set())
               ls_syms = all_defined.get("libssl.so", set())
               lj_syms = all_defined.get("libjavacrypto.so", set())
-              combined_crypto = lc_syms | ls_syms
 
-              jni_check = ["EVP_md5", "EVP_sha1", "EVP_sha224", "EVP_sha256", "EVP_sha384", "EVP_sha512", "EVP_MD_CTX_create", "EVP_CIPHER_CTX_new", "EVP_DigestSignInit", "EVP_DigestVerifyInit", "EVP_DigestInit_ex", "EVP_CipherInit_ex", "EVP_PKEY_CTX_set_rsa_mgf1_md", "EVP_PKEY_CTX_set_rsa_oaep_md"]
+              jni_check = list(CONST["jni_conscrypt_syms"])
+              if not jni_check:
+                  raise RuntimeError("load_repo_constants extracted 0 EVP_* symbols from core/src/a64/jni.rs")
               lines.append("=== Explicit check of core/src/a64/jni.rs Conscrypt/BoringSSL symbols ===")
               missing_jni_syms = []
               for s in jni_check:
@@ -1009,23 +1150,123 @@ jobs:
                       missing_jni_syms.append(s)
                   lines.append(f"  {s:<36} libcrypto={in_lc} libssl={in_ls} libjavacrypto={in_lj} -> {st}")
 
-              # Also check strings in libjavacrypto.so for EVP_DigestSignInit / EVP_CipherInit_ex / NativeCrypto method names
+              # Check exact NUL-delimited strings in libjavacrypto.so (note: 'clinit' is Java static init hook)
               lj_raw = open(os.path.join(cdir, "libjavacrypto.so"), "rb").read() if os.path.isfile(os.path.join(cdir, "libjavacrypto.so")) else b""
-              lines.append("\n=== Check core/src/natives/ssl.rs NativeCrypto method names in libjavacrypto.so strings ===")
+              lines.append("\n=== Check core/src/natives/ssl.rs NativeCrypto method names in libjavacrypto.so (NUL-delimited) ===")
               miss_ssl_str = []
               for m in CONST["ssl_natives"]:
-                  hit = (b"\0" + m.encode() + b"\0") in lj_raw or (m.encode() in lj_raw)
-                  if not hit:
+                  exact = (b"\0" + m.encode() + b"\0") in lj_raw
+                  substr = (m.encode() in lj_raw)
+                  if not exact and m != "clinit":
                       miss_ssl_str.append(m)
-                  lines.append(f"  {m:<40} in_libjavacrypto_strings={hit}")
+                  lines.append(f"  {m:<40} exact_nul={exact} substr={substr}")
+
+              # Inspect exact DEX method signatures in conscrypt.jar & core-oj.jar
+              lines.append("\n=== DEX signature check: NativeCrypto (conscrypt.jar) & ProviderList (core-oj.jar) ===")
+              def dex_methods_of(jar_rel, target_desc):
+                  jp = os.path.join(APEX_OUT, jar_rel.removeprefix("apex/")) if jar_rel.startswith("apex/") else os.path.join(SYS_ROOT, jar_rel)
+                  if not os.path.isfile(jp):
+                      return None, []
+                  found = []
+                  with zipfile.ZipFile(jp) as z:
+                      for dn in sorted(x for x in z.namelist() if x.endswith(".dex")):
+                          b = z.read(dn)
+                          g = lambda o: struct.unpack_from("<I", b, o)[0]
+                          h = lambda o: struct.unpack_from("<H", b, o)[0]
+                          def uleb(o):
+                              r = s = 0
+                              while True:
+                                  x = b[o]; o += 1; r |= (x & 0x7F) << s
+                                  if x < 0x80: return r, o
+                                  s += 7
+                          stro, typo, proo, fldo, meto, clsn, clso = g(0x3C), g(0x44), g(0x4C), g(0x54), g(0x5C), g(0x60), g(0x64)
+                          def S(i):
+                              _, o = uleb(g(stro + 4 * i))
+                              e = b.index(0, o)
+                              return b[o:e].decode("utf-8", "replace")
+                          def T(i): return S(g(typo + 4 * i))
+                          def P(i):
+                              o = proo + 12 * i
+                              po = g(o + 8)
+                              args = [T(h(po + 4 + 2 * j)) for j in range(g(po))] if po else []
+                              return "(" + "".join(args) + ")" + T(g(o + 4))
+                          for ci in range(clsn):
+                              cd = struct.unpack_from("<8I", b, clso + 32 * ci)
+                              if T(cd[0]) != target_desc:
+                                  continue
+                              if cd[6]:
+                                  o = cd[6]
+                                  sf, o = uleb(o); inf, o = uleb(o); dm, o = uleb(o); vm, o = uleb(o)
+                                  fields = []
+                                  for grp, cnt in ((0, sf), (1, inf)):
+                                      fi = 0
+                                      for _ in range(cnt):
+                                          q, o = uleb(o); fi += q; fl, o = uleb(o)
+                                          fp = fldo + 8 * fi
+                                          fields.append((S(g(fp + 4)), T(h(fp + 2)), "static" if grp == 0 else "inst"))
+                                  methods = []
+                                  for cnt in (dm, vm):
+                                      mi = 0
+                                      for _ in range(cnt):
+                                          q, o = uleb(o); mi += q; fl, o = uleb(o); _, o = uleb(o)
+                                          mp = meto + 8 * mi
+                                          methods.append((S(g(mp + 4)), P(h(mp + 2)), bool(fl & 0x100)))
+                                  return (fields, methods), []
+                  return None, []
+
+              nc_data, _ = dex_methods_of("apex/com.android.conscrypt/javalib/conscrypt.jar", "Lcom/android/org/conscrypt/NativeCrypto;")
+              missing_nc_dex = []
+              if nc_data:
+                  _, nc_methods = nc_data
+                  by_nm = collections.defaultdict(list)
+                  for mnm, sig, is_nat in nc_methods:
+                      by_nm[mnm].append((sig, is_nat))
+                  jni_nc_methods = {"EVP_DigestSignInit", "EVP_DigestVerifyInit", "EVP_DigestInit_ex", "EVP_CipherInit_ex", "EVP_PKEY_CTX_set_rsa_mgf1_md", "EVP_PKEY_CTX_set_rsa_oaep_md"}
+                  want_nc = sorted(set(CONST["ssl_natives"]) | jni_nc_methods | {"clinit"})
+                  for mnm in want_nc:
+                      if mnm not in by_nm:
+                          missing_nc_dex.append(mnm)
+                          lines.append(f"  NativeCrypto.{mnm}: MISSING_IN_DEX")
+                      else:
+                          for sig, is_nat in by_nm[mnm]:
+                              lines.append(f"  NativeCrypto.{mnm}{sig} native={is_nat}")
+              else:
+                  lines.append("  NativeCrypto: CLASS NOT FOUND in conscrypt.jar")
+
+              nr_data, _ = dex_methods_of("apex/com.android.conscrypt/javalib/conscrypt.jar", "Lcom/android/org/conscrypt/NativeRef;")
+              if nr_data:
+                  nr_fields, _ = nr_data
+                  lines.append(f"  NativeRef fields: {nr_fields}")
+              pl_data, _ = dex_methods_of("apex/com.android.art/javalib/core-oj.jar", "Lsun/security/jca/ProviderList;")
+              if pl_data:
+                  _, pl_methods = pl_data
+                  pl_hits = [(m, s) for m, s, _ in pl_methods if m == "fromSecurityProperties"]
+                  lines.append(f"  ProviderList.fromSecurityProperties: {pl_hits}")
+              else:
+                  lines.append("  ProviderList: CLASS NOT FOUND in core-oj.jar")
 
               # Check BoringSSL strings/version clues in libcrypto.so
               lc_raw = open(os.path.join(cdir, "libcrypto.so"), "rb").read() if os.path.isfile(os.path.join(cdir, "libcrypto.so")) else b""
               bssl_hits = sorted(set(x.decode("ascii", "replace") for x in re.findall(rb"BoringSSL[ -~]{0,40}|OPENSSL_internal", lc_raw)))[:15]
               lines.append(f"\nBoringSSL clues in libcrypto.so: {bssl_hits}")
 
-              # Check libandroidicu.so
-              lines.append("\n=== libandroidicu.so locations ===")
+              # Check DT_NEEDED coverage against mkimage.py system/lib64 + bionic + conscrypt
+              have_mk_lib64 = set(CONST["mkimage_lib64"])
+              have_sys_lib64 = set(os.listdir(os.path.join(SYS_ROOT, "system/lib64"))) if os.path.isdir(os.path.join(SYS_ROOT, "system/lib64")) else set()
+              needed_check = {}
+              for f in files:
+                  full = os.path.join(cdir, f)
+                  if not os.path.isfile(full):
+                      continue
+                  needs = re.findall(r"\(NEEDED\).*\[([^\]]+)\]", readelf_dynamic(full))
+                  missing_from_mk = [n for n in needs if n not in have_mk_lib64 and n not in files]
+                  needed_check[f] = (needs, missing_from_mk)
+              lines.append("\n=== Conscrypt DT_NEEDED vs mkimage.py system/lib64 + conscrypt/lib64 ===")
+              for f, (needs, miss_mk) in needed_check.items():
+                  lines.append(f"  {f}: NEEDED={needs}, not_in_mkimage_or_conscrypt={miss_mk}")
+
+              # Check libandroidicu.so (note: core/src/a64/hle.rs:99 synthesizes stub libandroidicu.so)
+              lines.append("\n=== libandroidicu.so locations (note: hle.rs:99 synthesizes /system/lib64/libandroidicu.so stub) ===")
               aic_hits = []
               for label, bdir in (("sys", SYS_ROOT), ("apex", APEX_OUT)):
                   for r, _, fs in os.walk(bdir):
@@ -1037,15 +1278,21 @@ jobs:
                           for ln in readelf_dynamic(full).splitlines():
                               if any(k in ln for k in ("NEEDED", "SONAME")):
                                   lines.append("    " + ln.strip())
+              i18n_lib64 = os.path.join(APEX_OUT, "com.android.i18n/lib64")
+              if os.path.isdir(i18n_lib64):
+                  lines.append(f"  com.android.i18n/lib64 files: {sorted(os.listdir(i18n_lib64))}")
+                  for dep in ("libbase.so", "libicuuc.so", "libicui18n.so"):
+                      lines.append(f"    {dep}: in_system_lib64={dep in have_sys_lib64}, in_mkimage_lib64={dep in have_mk_lib64}, in_i18n_lib64={os.path.isfile(os.path.join(i18n_lib64, dep))}")
 
               summary["highlights"]["conscrypt"] = {
                   "files": files,
                   "missing_jni_syms": missing_jni_syms,
                   "missing_ssl_native_strings": miss_ssl_str,
+                  "missing_nc_dex": missing_nc_dex,
                   "libandroidicu": aic_hits,
               }
               write_file("conscrypt-boringssl.txt", "\n".join(lines) + "\n")
-              return f"files={files}, missing_jni_syms={missing_jni_syms}, missing_ssl_str={len(miss_ssl_str)}"
+              return f"files={files}, missing_jni_syms={missing_jni_syms}, missing_ssl_nul={len(miss_ssl_str)}, missing_nc_dex={missing_nc_dex}"
 
           def section_bionic():
               lines = []
@@ -1113,6 +1360,7 @@ jobs:
                       lines.append(f"  {s}: {s in cdefs}")
 
                   # Find symbol addresses for disassembly
+                  want_dis = ("pthread_getspecific", "pthread_setspecific", "pthread_key_create", "pthread_key_delete", "gettid", "getpid", "pthread_self", "pthread_getattr_np", "pthread_attr_getstack", "pthread_getcpuclockid")
                   rc, sout, _ = run_cmd([READELF, "--dyn-syms", "-W", libc])
                   addrs = {}
                   for ln in sout.splitlines():
@@ -1120,7 +1368,7 @@ jobs:
                       if len(parts) < 8 or not parts[0].endswith(":"):
                           continue
                       name = parts[7].split("@")[0]
-                      if name in ("pthread_getspecific", "pthread_setspecific", "pthread_key_create", "pthread_key_delete", "gettid") and parts[6] != "UND":
+                      if name in want_dis and parts[6] != "UND":
                           try:
                               val = int(parts[1], 16)
                               sz = int(parts[2], 0)
@@ -1128,12 +1376,37 @@ jobs:
                           except ValueError:
                               pass
                   lines.append(f"\n=== Disassembly clues ({OBJDUMP_A64}) for bionic_tls / PTHREAD_KEYS_MAX / pthread_internal_t ===")
-                  lines.append("(Compare vs core/src/a64/proc.rs:690 [tls-8], 130 keys; core/src/a64/own.rs:14 PLACE=56; core/src/a64/child.rs:60,67 [tls+8]+20, +32/+40)")
+                  lines.append("(Compare vs: proc.rs:690 [tls-8], 130 keys; proc.rs:447 [tls+8]+20 cached_pid_; own.rs:14 PLACE=56; child.rs:18,60,67 SELF=64, [tls+8]+32/+40 stack_base/size; note gettid reads tid at +16)")
                   for name, (val, sz) in sorted(addrs.items()):
-                      stop = val + max(sz, 16)
+                      stop = val + min(max(sz, 16), 256)
                       rc, dout, derr = run_cmd([OBJDUMP_A64, "-d", f"--start-address={hex(val)}", f"--stop-address={hex(stop)}", libc])
                       lines.append(f"\n--- {name} @ {hex(val)} size={sz} ---")
                       lines.append(dout if rc == 0 else f"objdump ERR: {derr}")
+
+                  # Scan libc.so .text for tpidr_el0 followed within 4 insns by load/store offset (checks PLACE=56 / #0x38!)
+                  rc, full_d, _ = run_cmd([OBJDUMP_A64, "-d", libc], timeout=120)
+                  tpidr_offs = collections.Counter()
+                  slot56_hits = []
+                  if rc == 0:
+                      dlns = full_d.splitlines()
+                      cur_fn = ""
+                      for i, dl in enumerate(dlns):
+                          if dl.endswith(">:"):
+                              cur_fn = dl
+                          if "mrs\t" in dl and "tpidr_el0" in dl:
+                              mreg = re.search(r"mrs\s+(x\d+),\s*tpidr_el0", dl)
+                              if mreg:
+                                  reg = mreg.group(1)
+                                  for j in range(i + 1, min(i + 5, len(dlns))):
+                                      m_off = re.search(rf"\[{reg}(?:,\s*#(-?(?:0x[0-9a-f]+|\d+)))?\]", dlns[j])
+                                      if m_off:
+                                          off_v = int(m_off.group(1), 0) if m_off.group(1) else 0
+                                          tpidr_offs[off_v] += 1
+                                          if off_v == 56:
+                                              slot56_hits.append((cur_fn, dlns[j].strip()))
+                  lines.append("\n=== libc.so tpidr_el0 direct offset histogram (within 4 insns of mrs) ===")
+                  lines.append(f"  offsets: {sorted(tpidr_offs.items())}")
+                  lines.append(f"  PLACE=56 (0x38, TLS_SLOT_ART_THREAD_SELF) hits ({len(slot56_hits)}): {slot56_hits[:10]}")
 
               # linkerconfig preview
               lc_dir = os.path.join(SYS_ROOT, "linkerconfig")
@@ -1152,13 +1425,13 @@ jobs:
               write_file("bionic-linker.txt", "\n".join(lines) + "\n")
               return f"missing_loader={miss_loader}, libc_versions={libc_vers}"
 
-          def section_dexstub_and_javac():
-              dex_dir = os.path.join(WORK, "fw_dex")
+          def run_dexstub_javac(label, jars, out_stub_name, out_err_name):
+              dex_dir = os.path.join(WORK, f"fw_dex_{label}")
               shutil.rmtree(dex_dir, ignore_errors=True)
               os.makedirs(dex_dir)
               dex_files = []
               log = []
-              for idx, (rel, full) in enumerate(CLASSPATH_JARS):
+              for idx, (rel, full) in enumerate(jars):
                   tag = re.sub(r"[^A-Za-z0-9_.-]", "_", rel)
                   with zipfile.ZipFile(full) as z:
                       for n in sorted(z.namelist()):
@@ -1171,11 +1444,11 @@ jobs:
                               dex_files.append(dst)
                               log.append(f"  {os.path.basename(dst)} ({len(b)} B, magic={magic})")
 
-              fwstubs = os.path.join(WORK, "fwstubs.jar")
+              fwstubs = os.path.join(WORK, out_stub_name)
               dexstub_py = os.path.join(REPO, "tools/dev/dexstub.py")
-              log.insert(0, f"Extracted {len(dex_files)} .dex files from {len(CLASSPATH_JARS)} JARs:")
+              log.insert(0, f"[{label}] Extracted {len(dex_files)} .dex files from {len(jars)} JARs:")
               cmd = [sys.executable, dexstub_py, fwstubs] + dex_files
-              log.append(f"\nRunning: python3 tools/dev/dexstub.py fwstubs.jar <{len(dex_files)} dex files>")
+              log.append(f"\nRunning: python3 tools/dev/dexstub.py {out_stub_name} <{len(dex_files)} dex files>")
               rc, out, err = run_cmd(cmd, timeout=180)
               log.append(f"dexstub exit={rc}")
               log.append(f"STDOUT:\n{out}")
@@ -1184,25 +1457,19 @@ jobs:
               if os.path.isfile(fwstubs):
                   with zipfile.ZipFile(fwstubs) as z:
                       fw_classes = len(z.namelist())
-                  log.append(f"fwstubs.jar size={os.path.getsize(fwstubs)} bytes, entries={fw_classes}")
-              write_file("dexstub-log.txt", "\n".join(log) + "\n")
-
+                  log.append(f"{out_stub_name} size={os.path.getsize(fwstubs)} bytes, entries={fw_classes}")
               if rc != 0 or not os.path.isfile(fwstubs):
-                  summary["highlights"]["javac"] = {"dexstub_rc": rc, "fwstubs_classes": fw_classes, "javac_ran": False}
-                  raise RuntimeError(f"dexstub.py failed (rc={rc}); see dexstub-log.txt")
+                  return fwstubs, rc, fw_classes, None, [], "\n".join(log)
 
-              # Collect Java files matching java/build.sh AND java/tinydroid/*.java
               java_root = os.path.join(REPO, "java")
               all_java = sorted(
                   os.path.join(r, f)
                   for r, _, fs in os.walk(java_root)
                   for f in fs if f.endswith(".java")
               )
-              td_java = sorted(p for p in all_java if os.path.dirname(p) == os.path.join(java_root, "tinydroid"))
-              classes_out = os.path.join(WORK, "javac_out")
+              classes_out = os.path.join(WORK, f"javac_out_{label}")
               shutil.rmtree(classes_out, ignore_errors=True)
               os.makedirs(classes_out)
-
               jcmd = [
                   "javac", "-nowarn", "-g:source,lines", "--release", "8",
                   "-Xmaxerrs", "10000",
@@ -1211,9 +1478,8 @@ jobs:
               ] + all_java
               rc_j, jout, jerr = run_cmd(jcmd, timeout=180)
               combined = (jout + ("\n" if jout and jerr else "") + jerr)
-              write_file("javac-errors.txt", f"COMMAND: javac -nowarn -g:source,lines --release 8 -Xmaxerrs 10000 -cp fwstubs.jar:android-32.jar -d <tmp> <{len(all_java)} files>\nEXIT_CODE: {rc_j}\n\n{combined}")
+              write_file(out_err_name, f"MODE: {label} ({len(jars)} JARs, {len(dex_files)} DEXs)\nCOMMAND: javac -nowarn -g:source,lines --release 8 -Xmaxerrs 10000 -cp {out_stub_name}:android-32.jar -d <tmp> <{len(all_java)} files>\nEXIT_CODE: {rc_j}\n\n{combined}")
 
-              # Parse errors cleanly
               err_re = re.compile(r"^(.+?):(\d+): error: (.*)$")
               errors = []
               cur = None
@@ -1232,7 +1498,48 @@ jobs:
                           cur["detail"].append(ln)
               if cur:
                   errors.append(cur)
+              return fwstubs, rc, fw_classes, rc_j, errors, "\n".join(log)
 
+          def section_dexstub_and_javac():
+              # 1) Primary: BCP+DEX2OAT only (matches tools/dev/setup.sh + tools/mkimage.py JARS!)
+              bcp_stub, bcp_drc, bcp_cls, bcp_jrc, bcp_errs, bcp_log = run_dexstub_javac("bcp_only", BCP_ONLY_JARS, "fwstubs-bcp.jar", "javac-errors-bcp.txt")
+              # 2) Comparison: BCP+SSCP (includes services.jar, service-permission.jar, etc.)
+              all_stub, all_drc, all_cls, all_jrc, all_errs, all_log = run_dexstub_javac("bcp_plus_sscp", CLASSPATH_JARS, "fwstubs.jar", "javac-errors.txt")
+
+              # Diff error sets between BCP-only and BCP+SSCP
+              bcp_keys = {(e["file"], e["line"], e["msg"]) for e in bcp_errs}
+              all_keys = {(e["file"], e["line"], e["msg"]) for e in all_errs}
+              only_in_bcp = sorted(bcp_keys - all_keys)
+              only_in_all = sorted(all_keys - bcp_keys)
+              dlog = [bcp_log, "", "=" * 60, "", all_log, "", "=== BCP-only vs BCP+SSCP javac error diff ==="]
+              dlog.append(f"BCP-only errors: {len(bcp_errs)}; BCP+SSCP errors: {len(all_errs)}")
+              dlog.append(f"Errors ONLY in BCP-only ({len(only_in_bcp)}):")
+              for x in only_in_bcp:
+                  dlog.append(f"  {x}")
+              dlog.append(f"Errors ONLY in BCP+SSCP ({len(only_in_all)}):")
+              for x in only_in_all:
+                  dlog.append(f"  {x}")
+
+              # Catalog replacement classes in fwstubs-bcp.jar for top broken APIs
+              if os.path.isfile(bcp_stub):
+                  with zipfile.ZipFile(bcp_stub) as z:
+                      names = sorted(z.namelist())
+                  dlog.append("\n=== API 32 class inventory clues (from fwstubs-bcp.jar) ===")
+                  for pat_lbl, pat in [
+                      ("keystore/keystore2", r"^(android/security/keystore|android/system/keystore2|android/security/KeyStore)"),
+                      ("vibrator", r"^android/os/I?Vibrator"),
+                      ("insets/window", r"^android/view/(InsetsSourceControl|IWindow\.class|IWindow\$)"),
+                  ]:
+                      hits = [n[:-6].replace("/", ".") for n in names if n.endswith(".class") and re.search(pat, n) and "$" not in n]
+                      dlog.append(f"  {pat_lbl} ({len(hits)}): {hits[:40]}")
+              write_file("dexstub-log.txt", "\n".join(dlog) + "\n")
+
+              if bcp_drc != 0 or not os.path.isfile(bcp_stub):
+                  summary["highlights"]["javac"] = {"dexstub_rc": bcp_drc, "fwstubs_classes": bcp_cls, "javac_ran": False}
+                  raise RuntimeError(f"dexstub.py (BCP-only) failed (rc={bcp_drc}); see dexstub-log.txt")
+
+              # Analyze primary BCP-only errors
+              errors = bcp_errs
               by_file = collections.Counter(e["file"] for e in errors)
               by_kind = collections.Counter()
               by_sym = collections.Counter()
@@ -1262,27 +1569,35 @@ jobs:
                   else:
                       by_kind[msg[:60]] += 1
 
-              # Also run javac on java/tinydroid/*.java alone for exact comparison
+              # Also run javac on java/tinydroid/*.java alone vs BCP-only fwstubs-bcp.jar
+              java_root = os.path.join(REPO, "java")
+              all_java = sorted(os.path.join(r, f) for r, _, fs in os.walk(java_root) for f in fs if f.endswith(".java"))
+              td_java = sorted(p for p in all_java if os.path.dirname(p) == os.path.join(java_root, "tinydroid"))
+              classes_out = os.path.join(WORK, "javac_out_td")
               shutil.rmtree(classes_out, ignore_errors=True)
               os.makedirs(classes_out)
-              jcmd_td = [
+              rc_td, tdo, tde = run_cmd([
                   "javac", "-nowarn", "-g:source,lines", "--release", "8",
                   "-Xmaxerrs", "10000",
-                  "-cp", f"{fwstubs}:{ANDROID_JAR}",
+                  "-cp", f"{bcp_stub}:{ANDROID_JAR}",
                   "-d", classes_out,
-              ] + td_java
-              rc_td, tdo, tde = run_cmd(jcmd_td, timeout=180)
+              ] + td_java, timeout=180)
               td_comb = tdo + ("\n" if tdo and tde else "") + tde
+              err_re = re.compile(r"^(.+?):(\d+): error: (.*)$")
               td_err_count = sum(1 for ln in td_comb.splitlines() if err_re.match(ln))
-              write_file("javac-tinydroid-only.txt", f"FILES: {len(td_java)}\nEXIT_CODE: {rc_td}\nERROR_LINES: {td_err_count}\n\n{td_comb}")
+              write_file("javac-tinydroid-only.txt", f"MODE: bcp_only\nFILES: {len(td_java)}\nEXIT_CODE: {rc_td}\nERROR_LINES: {td_err_count}\n\n{td_comb}")
 
               summary["highlights"]["javac"] = {
-                  "dexstub_rc": rc,
-                  "fwstubs_classes": fw_classes,
+                  "dexstub_rc": bcp_drc,
+                  "fwstubs_classes": bcp_cls,
+                  "sscp_fwstubs_classes": all_cls,
                   "javac_ran": True,
                   "all_java_files": len(all_java),
-                  "all_java_rc": rc_j,
-                  "all_java_errors": len(errors),
+                  "all_java_rc": bcp_jrc,
+                  "all_java_errors": len(bcp_errs),
+                  "sscp_java_errors": len(all_errs),
+                  "only_in_bcp": len(only_in_bcp),
+                  "only_in_sscp": len(only_in_all),
                   "td_java_files": len(td_java),
                   "td_java_rc": rc_td,
                   "td_java_errors": td_err_count,
@@ -1290,7 +1605,65 @@ jobs:
                   "by_kind": by_kind.most_common(20),
                   "top_symbols": by_sym.most_common(30),
               }
-              return f"fwstubs={fw_classes} classes, javac(all {len(all_java)}) rc={rc_j} errors={len(errors)}, javac(tinydroid {len(td_java)}) rc={rc_td} errors={td_err_count}"
+              return f"BCP fwstubs={bcp_cls} (errs={len(bcp_errs)}), BCP+SSCP fwstubs={all_cls} (errs={len(all_errs)}), diff(bcp_only={len(only_in_bcp)}, sscp_only={len(only_in_all)})"
+
+          def section_mkimage_dryrun():
+              lines = []
+              fr = os.path.join(SYS_ROOT, "system/framework/framework-res.apk")
+              if not os.path.isfile(fr):
+                  raise RuntimeError(f"Missing {fr}")
+              # Inspect resources.arsc chunk types & ResTable_config sizes read-only
+              with zipfile.ZipFile(fr) as z:
+                  raw = z.read("resources.arsc")
+              lines.append(f"framework-res.apk size={os.path.getsize(fr)} B, resources.arsc size={len(raw)} B")
+              hs = u16(raw, 2); npk = u32(raw, 8)
+              lines.append(f"RES_TABLE header_size={hs}, packageCount={npk}")
+              pool_sz = u32(raw, 12 + 4)
+              o = 12 + pool_sz
+              chunk_types = collections.Counter()
+              cfg_sizes = collections.Counter()
+              type_flags = collections.Counter()
+              for _ in range(npk):
+                  psz, phs = u32(raw, o + 4), u16(raw, o + 2)
+                  p = o + phs
+                  while p < o + psz:
+                      ct, chs, csz = u16(raw, p), u16(raw, p + 2), u32(raw, p + 4)
+                      chunk_types[hex(ct)] += 1
+                      if ct == 0x201:
+                          type_flags[raw[p + 9]] += 1
+                          cfg_sizes[u32(raw, p + 20)] += 1
+                      p += csz
+                  o += psz
+              lines.append(f"Chunk types: {dict(sorted(chunk_types.items()))}")
+              lines.append(f"0x201 type flags (0=dense, 1=sparse, 2=offset16): {dict(sorted(type_flags.items()))}")
+              lines.append(f"ResTable_config sizes: {dict(sorted(cfg_sizes.items()))}")
+
+              # Dry-run mkimage.py prune_arsc & mend_apk on a temp copy in WORK (never mutates SYS_ROOT or repo!)
+              sys.path.insert(0, os.path.join(REPO, "tools"))
+              import importlib.util
+              spec = importlib.util.spec_from_file_location("mkimage_mod", os.path.join(REPO, "tools/mkimage.py"))
+              mk = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(mk)
+              tmp_fr = os.path.join(WORK, "dryrun-framework-res.apk")
+              shutil.copy2(fr, tmp_fr)
+              try:
+                  pruned, files = mk.prune_arsc(raw, ["en", "in"], 320, 480)
+                  lines.append(f"mkimage.prune_arsc OK: {len(raw) >> 10} KiB -> {len(pruned) >> 10} KiB, {len(files)} res files kept")
+              except Exception as e:
+                  lines.append(f"mkimage.prune_arsc FAILED: {e}\n{traceback.format_exc()}")
+                  raise
+              try:
+                  mk.mend_apk(tmp_fr, ANDROID_JAR)
+                  lines.append(f"mkimage.mend_apk OK: result size={os.path.getsize(tmp_fr) >> 10} KiB")
+              except Exception as e:
+                  lines.append(f"mkimage.mend_apk FAILED: {e}\n{traceback.format_exc()}")
+                  raise
+              finally:
+                  if os.path.exists(tmp_fr):
+                      os.remove(tmp_fr)
+
+              write_file("mkimage-dryrun.txt", "\n".join(lines) + "\n")
+              return f"prune_arsc OK ({len(raw)>>10}->{len(pruned)>>10} KiB), mend_apk OK, type_flags={dict(sorted(type_flags.items()))}, cfg_sizes={dict(sorted(cfg_sizes.items()))}"
 
           safe_section("1. Unpack system image partitions", section_unpack)
           safe_section("2. APEX inventory & API 30 diff", section_apex)
@@ -1299,6 +1672,7 @@ jobs:
           safe_section("5. Conscrypt & BoringSSL & libandroidicu", section_conscrypt)
           safe_section("6. Bionic linker64 & libc.so symbol versions / TLS clues", section_bionic)
           safe_section("7. dexstub.py & javac vs API 32 fwstubs.jar", section_dexstub_and_javac)
+          safe_section("8. mkimage.py resources.arsc dry-run", section_mkimage_dryrun)
 
           # --- Build consolidated Markdown report ---
           md = []
@@ -1329,6 +1703,8 @@ jobs:
               md.append(f"- New API 32 modules ({len(a['added'])}): `{a['added']}`")
               md.append(f"- Missing `mkimage.py` fonts: `{a['miss_fonts']}`")
               md.append(f"- Missing `mkimage.py` `system/lib64`: `{a['miss_lib64']}`")
+              md.append(f"- `sysroot.py` naive manifest slice check (all `.apex` + `.capex`): **{a.get('manifest_checked')} checked, {a.get('manifest_bad')} bad**")
+              md.append(f"- `NOTICE.txt` `/system/apex/` refs: `.apex`={a.get('notice_apex_count')}, `.capex`={a.get('notice_capex_count')}")
               md.append("")
 
           if "classpath" in summary["highlights"]:
@@ -1345,6 +1721,7 @@ jobs:
               it = summary["highlights"]["icu_tz"]
               md.append("## ICU & `tzdata`")
               md.append(f"- ICU `.dat` files: `{it['icu_details']}`")
+              md.append(f"- Missing `core/src` required ICU items: `{it.get('missing_icu_req')}`")
               md.append(f"- `tz_version`: `{it['tz_version']}`")
               md.append(f"- `tzdata` header: `{it['tzdata_hdr']}`")
               md.append("")
@@ -1354,7 +1731,8 @@ jobs:
               md.append("## Conscrypt & BoringSSL")
               md.append(f"- Files in `com.android.conscrypt/lib64`: `{cs['files']}`")
               md.append(f"- Missing `core/src/a64/jni.rs` symbols in `libcrypto.so`/`libssl.so`: `{cs['missing_jni_syms']}`")
-              md.append(f"- Missing `core/src/natives/ssl.rs` method strings in `libjavacrypto.so`: `{cs['missing_ssl_native_strings']}`")
+              md.append(f"- Missing `core/src/natives/ssl.rs` method strings in `libjavacrypto.so` (NUL-delimited): `{cs['missing_ssl_native_strings']}`")
+              md.append(f"- Missing `NativeCrypto` methods in `conscrypt.jar` DEX: `{cs.get('missing_nc_dex')}`")
               md.append(f"- `libandroidicu.so` locations: `{cs['libandroidicu']}`")
               md.append("")
 
@@ -1370,10 +1748,10 @@ jobs:
           if "javac" in summary["highlights"]:
               jv = summary["highlights"]["javac"]
               md.append("## `dexstub.py` & `javac` Compile Check (API 32)")
-              md.append(f"- `dexstub.py` exit: `{jv['dexstub_rc']}`, `fwstubs.jar` entries: **{jv['fwstubs_classes']}**")
+              md.append(f"- `dexstub.py` exit: `{jv['dexstub_rc']}`, BCP-only `fwstubs-bcp.jar` entries: **{jv['fwstubs_classes']}** (BCP+SSCP: **{jv.get('sscp_fwstubs_classes')}**)")
               if jv.get("javac_ran"):
-                  md.append(f"- `java/**/*.java` ({jv['all_java_files']} files): exit `{jv['all_java_rc']}`, **{jv['all_java_errors']} errors**")
-                  md.append(f"- `java/tinydroid/*.java` ({jv['td_java_files']} files): exit `{jv['td_java_rc']}`, **{jv['td_java_errors']} errors**")
+                  md.append(f"- `java/**/*.java` ({jv['all_java_files']} files) vs BCP-only: exit `{jv['all_java_rc']}`, **{jv['all_java_errors']} errors** (vs BCP+SSCP: **{jv.get('sscp_java_errors')}**, diff bcp_only={jv.get('only_in_bcp')}, sscp_only={jv.get('only_in_sscp')})")
+                  md.append(f"- `java/tinydroid/*.java` ({jv['td_java_files']} files) vs BCP-only: exit `{jv['td_java_rc']}`, **{jv['td_java_errors']} errors**")
                   md.append("\n### Top Error Categories\n| Category | Count |\n|---|---|")
                   for k, v in jv["by_kind"]:
                       md.append(f"| `{k.replace('|', '/')}` | {v} |")
