@@ -1,6 +1,9 @@
 name: api32-probe
 on:
   workflow_dispatch:
+  push:
+    branches: [api32]
+    paths: ['.github/workflows/api32-probe.yml']
 
 permissions:
   contents: read
