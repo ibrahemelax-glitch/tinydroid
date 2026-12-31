@@ -233,6 +233,194 @@ jobs:
           echo "---"
           cat "$OUT/font-check.txt"
 
+      - name: Run deeper Phase 2 audit probes (core-icu4j, brkitr, arsc pkg2, letters.c, fonts.xml, AOSP tags)
+        run: |
+          set +e
+          python3 - "$OUT" <<'PY'
+          import glob, os, re, struct, sys, urllib.request, zipfile
+
+          out = sys.argv[1]
+          lines = []
+
+          def log(s=""):
+              print(s)
+              lines.append(s)
+
+          def read_icu(path):
+              d = open(path, "rb").read()
+              hs = struct.unpack_from("<H", d, 0)[0]
+              n = struct.unpack_from("<I", d, hs)[0]
+              items = []
+              for i in range(n):
+                  no, do = struct.unpack_from("<II", d, hs + 4 + i * 8)
+                  nm = d[hs + no:d.index(0, hs + no)].decode()
+                  items.append((nm, hs + do))
+              blobs = {}
+              for i, (nm, off) in enumerate(items):
+                  end = items[i + 1][1] if i + 1 < n else len(d)
+                  blobs[nm] = d[off:end]
+              return d, hs, items, blobs
+
+          # 1. framework.jar ICU resources & DEX string_ids probe
+          log("=== 1. framework.jar ICU resources ===")
+          with zipfile.ZipFile("image/system/framework/framework.jar") as z:
+              icu_res = [n for n in z.namelist() if "icu" in n.lower() or "translit" in n.lower()]
+              log(f"matching entries ({len(icu_res)}): {icu_res[:40]}")
+              for n in icu_res:
+                  if n.endswith("ICUConfig.properties"):
+                      log(f"--- {n} ---")
+                      log(z.read(n).decode("utf-8", "replace"))
+
+          log("\n=== 2. classes*.dex string_ids probe (ICU / translit / dataPath) ===")
+          def dex_strings(path):
+              b = open(path, "rb").read()
+              sz, off = struct.unpack_from("<II", b, 56)
+              res = []
+              for i in range(sz):
+                  so = struct.unpack_from("<I", b, off + i * 4)[0]
+                  # skip uleb128 utf16_size
+                  p = so
+                  while b[p] & 0x80:
+                      p += 1
+                  p += 1
+                  end = b.index(0, p)
+                  res.append(b[p:end].decode("utf-8", "replace"))
+              return res
+
+          pats = re.compile(r"icudt|ICU_BASE_NAME|ICU_DATA|translit|dataPath|com\.android\.i18n|android\.icu\.impl\.ICU", re.I)
+          hits = {}
+          for dex in sorted(glob.glob("image/system/framework/classes*.dex")):
+              bn = os.path.basename(dex)
+              for s in dex_strings(dex):
+                  if pats.search(s) and len(s) < 120:
+                      hits.setdefault(s, set()).add(bn)
+          for s in sorted(hits)[:80]:
+              log(f"  {s!r}: {sorted(hits[s])}")
+          log(f"(total distinct matching strings: {len(hits)})")
+
+          # 3. Inspect all brkitr/*.brk and *.dict in icudt68l.dat / world68l.dat
+          log("\n=== 3. ICU 68.2 brkitr/*.brk & *.dict layout ===")
+          _, _, items, blobs = read_icu("image/apex/com.android.i18n/etc/icu/icudt68l.dat")
+          for nm, _ in items:
+              if nm.startswith("icudt68l/brkitr/") and nm.endswith(".brk"):
+                  b = blobs[nm]
+                  r = struct.unpack_from("<H", b, 0)[0]
+                  magic, ver = struct.unpack_from("<IB", b, r)
+                  fo, fl, _, _, to, tl = struct.unpack_from("<IIIIII", b, r + 16)
+                  states, row, dict_s, la, flags = struct.unpack_from("<IIIII", b, r + fo)
+                  t = r + to
+                  tsig, opt, idx_len, dlen_lo, _, _, sh_high = struct.unpack_from("<IHHHHHH", b, t)
+                  dlen = ((opt & 0xf000) << 4) | dlen_lo
+                  has_18bit = False
+                  if idx_len > 0x400:
+                      for k in range(0x400, idx_len):
+                          v = struct.unpack_from("<H", b, t + 16 + k * 2)[0]
+                          if v & 0x8000:
+                              has_18bit = True
+                              break
+                  log(f"  {nm}: magic=0x{magic:x} ver={ver} states={states} row={row} dict={dict_s} la={la} flags=0x{flags:x} (b8={bool(flags&4)}) | trie=0x{tsig:x} opt=0x{opt:x} idx={idx_len} data={dlen} high=0x{sh_high<<9:x} any_0x8000={has_18bit}")
+          _, _, witems, _ = read_icu("image/apex/com.android.i18n/etc/icu/world68l.dat")
+          log("  world68l dicts: " + str([nm for nm, _ in witems if nm.endswith(".dict")]))
+
+          # 4. Inspect framework-res.apk & words.arsc package chunks
+          log("\n=== 4. framework-res.apk & words.arsc packages ===")
+          def dump_arsc(label, d):
+              npk = struct.unpack_from("<I", d, 8)[0]
+              p = 12 + struct.unpack_from("<I", d, 16)[0]
+              log(f"  {label}: len={len(d)}, pkg_count={npk}")
+              while p < len(d):
+                  t, hs, sz = struct.unpack_from("<HHI", d, p)
+                  if t == 0x200:
+                      pid = struct.unpack_from("<I", d, p + 8)[0]
+                      pname = d[p + 12:p + 268].decode("utf-16le", "replace").split("\0", 1)[0]
+                      sub = []
+                      q = p + hs
+                      while q < p + sz:
+                          st, _, ssz = struct.unpack_from("<HHI", d, q)
+                          sub.append(hex(st))
+                          if ssz == 0: break
+                          q += ssz
+                      log(f"    pkg id=0x{pid:x} name={pname!r} off={p} sz={sz} sub_chunks={len(sub)} unique={sorted(set(sub))}")
+                  else:
+                      log(f"    chunk type=0x{t:x} off={p} sz={sz}")
+                  if sz == 0: break
+                  p += sz
+          fw_arsc = zipfile.ZipFile("image/system/framework/framework-res.apk").read("resources.arsc")
+          dump_arsc("framework-res.apk", fw_arsc)
+          dump_arsc("words.arsc", open("image/system/framework/words.arsc", "rb").read())
+
+          # 5. Inspect fonts.xml and Roboto-Regular.ttf STAT/gvar ital
+          log("\n=== 5. image/system/etc/fonts.xml ===")
+          log(open("image/system/etc/fonts.xml", encoding="utf-8").read())
+
+          ft = open("image/system/fonts/Roboto-Regular.ttf", "rb").read()
+          nt = struct.unpack_from(">H", ft, 4)[0]
+          tabs = {}
+          for i in range(nt):
+              o = 12 + i * 16
+              tabs[ft[o:o+4].decode("latin1")] = struct.unpack_from(">II", ft, o + 8)
+          if "STAT" in tabs:
+              so, sl = tabs["STAT"]
+              maj, minv, sz, cnt, off, avcnt, avoff = struct.unpack_from(">HHHHIII", ft, so) if sl >= 20 else (0, 0, 0, 0, 0, 0, 0)
+              log(f"Roboto STAT: ver={maj}.{minv}, designAxes={cnt}, axisValues={avcnt}")
+          if "fvar" in tabs:
+              fo, fl = tabs["fvar"]
+              off_ax, _, n_ax, sz_rec, n_inst, sz_inst = struct.unpack_from(">HHHHHH", ft, fo + 4)
+              inst_off = fo + off_ax + n_ax * sz_rec
+              insts = []
+              for i in range(n_inst):
+                  io = inst_off + i * sz_inst
+                  coords = [round(struct.unpack_from(">i", ft, io + 4 + k * 4)[0] / 65536.0, 2) for k in range(n_ax)]
+                  insts.append(coords)
+              log(f"Roboto fvar named instances ({n_inst}): {insts}")
+          if "gvar" in tabs:
+              go, gl = tabs["gvar"]
+              log(f"Roboto gvar: flags={struct.unpack_from('>H', ft, go+14)[0]}, axisCount={struct.unpack_from('>H', ft, go+4)[0]}, glyphCount={struct.unpack_from('>H', ft, go+12)[0]}")
+
+          # 6. Check AOSP platform/libcore 3 unique commits for android-12.1.0_r*
+          log("\n=== 6. AOSP platform/libcore android-12.1.0_r* unique commits ===")
+          for tag in ("android-12.1.0_r1", "android-12.1.0_r11", "android-12.1.0_r12"):
+              try:
+                  url = f"https://android.googlesource.com/platform/libcore/+/{tag}?format=JSON"
+                  raw = urllib.request.urlopen(url, timeout=15).read().decode("utf-8", "replace")
+                  if raw.startswith(")]}'"):
+                      raw = raw.split("\n", 1)[1]
+                  import json
+                  j = json.loads(raw)
+                  log(f"  {tag}: commit={j.get('commit')} date={j.get('committer', {}).get('time')} msg={j.get('message', '').splitlines()[0] if j.get('message') else ''}")
+                  turl = f"https://android.googlesource.com/platform/libcore/+/{tag}/ojluni/src?format=JSON"
+                  traw = urllib.request.urlopen(turl, timeout=15).read().decode("utf-8", "replace")
+                  if traw.startswith(")]}'"):
+                      traw = traw.split("\n", 1)[1]
+                  tj = json.loads(traw)
+                  main_ent = [e for e in tj.get("entries", []) if e.get("name") == "main"]
+                  log(f"    ojluni/src/main tree={main_ent}")
+              except Exception as ex:
+                  log(f"  {tag}: error={ex}")
+
+          # 7. Check NOTICE retains PolyForm + Required Notice
+          notice = open("NOTICE", encoding="utf-8").read()
+          has_pf = "PolyForm Noncommercial License 1.0.0" in notice
+          req_n = notice.count("Required Notice:")
+          log(f"\n=== 7. NOTICE check: PolyForm={has_pf}, Required Notice count={req_n} ===")
+          assert has_pf and req_n >= 3, "NOTICE lost required header lines"
+          open(os.path.join(out, "audit-probes.txt"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+          PY
+          if [ $? -ne 0 ]; then echo "audit-probes" >> "$FAILS"; fi
+          set +e
+          echo "=== 8. bash -n on scripts ===" | tee -a "$OUT/audit-probes.txt"
+          for s in tools/dev/java.sh tools/dist.sh tools/dist-win.sh tools/web.sh tools/licences.sh; do
+            bash -n "$s" 2>&1 | tee -a "$OUT/audit-probes.txt"
+            if [ "${PIPESTATUS[0]}" -ne 0 ]; then echo "bash-n-$s" >> "$FAILS"; fi
+          done
+          echo "=== 9. clang -fsyntax-only letters.c & parts.c ===" | tee -a "$OUT/audit-probes.txt"
+          clang -fsyntax-only -Wall -Wextra tests/suite/jni/letters.c 2>&1 | tee -a "$OUT/audit-probes.txt"
+          if [ "${PIPESTATUS[0]}" -ne 0 ]; then echo "syntax-letters.c" >> "$FAILS"; fi
+          echo "=== 10. spaceless Thai/Lao/Khmer/Burmese dictionary check ===" | tee -a "$OUT/audit-probes.txt"
+          printf 'ภาษาไทยสำหรับทดสอบ\nພາສາລາວທົດສອບ\nភាសាខ្មែរសាកល្បង\nမြန်မာဘာသာစမ်းသပ်\n' > "$RUNNER_TEMP/words-sample.txt"
+          TINYDROID_SYS="$PWD/image" TINYDROID_WORDS="$RUNNER_TEMP/words-sample.txt" cargo test --profile quick -p tinydroid-core --lib gfx::breaks::tests::spaceless -- --nocapture 2>&1 | tee -a "$OUT/audit-probes.txt"
+          if [ "${PIPESTATUS[0]}" -ne 0 ]; then echo "spaceless-dict" >> "$FAILS"; fi
+
       - name: Run tinydroid-core unit tests against real API 32 image
         run: |
           set +e

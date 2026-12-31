@@ -318,11 +318,11 @@ pub fn register(n: &mut Nats) {
         let (arr, n) = if vm.find_field(c, b"elementData", None).is_some() { let e = vm.get_field(l, "elementData") as Ref; (e, vm.get_field(l, "size") as u32) } else if vm.find_field(c, b"a", None).is_some() { let e = vm.get_field(l, "a") as Ref; (e, vm.heap.len(e)) } else { (0, 0) };
         let ax: Axes = (0..n).map(|i| { let x = vm.heap.aget(arr, i); (vm.get_field(x, "mTag") as u32, f32::from_bits(vm.get_field(x, "mStyleValue") as u32)) }).collect();
         let b = if a.j(0) == 0 { let p = Paint::default(); face_of(vm, &p) } else { face(a.j(0)) };
-        let mut weight = b.weight;
-        if let Some(w) = ax.iter().find(|a| a.0 == u32::from_be_bytes(*b"wght")) { weight = w.1 as u16; }
-        let mut italic = b.italic;
-        if let Some(it) = ax.iter().rev().find(|a| a.0 == u32::from_be_bytes(*b"ital")) { italic = it.1 >= 0.5; }
-        let fams = b.fams.iter().map(|f| Rc::new(Family { fonts: f.fonts.iter().map(|x| varied(vm, x.clone(), &ax)).collect() })).collect();
+        let fams: Vec<Rc<Family>> = b.fams.iter().map(|f| Rc::new(Family { fonts: f.fonts.iter().map(|x| varied(vm, x.clone(), &ax)).collect() })).collect();
+        let (mut weight, mut italic) = (b.weight, b.italic);
+        let (wght, ital) = (u32::from_be_bytes(*b"wght"), u32::from_be_bytes(*b"ital"));
+        if ax.iter().any(|a| a.0 == wght) { if let Some(f) = fams.iter().flat_map(|f| &f.fonts).find(|f| f.axes().contains(&wght)) { weight = f.weight; } }
+        if ax.iter().any(|a| a.0 == ital) { if let Some(f) = fams.iter().flat_map(|f| &f.fonts).find(|f| f.axes().contains(&ital)) { italic = f.italic; } }
         Ok(crate::handle(Rc::new(Face { fams, weight, italic })))
     });
     n.n("nativeCreateWeightAlias", |vm, a| Ok(sty(vm, a.j(0), |b| (a.i(2) as u16, b.italic))));

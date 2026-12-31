@@ -57,11 +57,13 @@ impl Rules {
         if d.len() < 200 { return None; }
         let r = w16(d, 0);
         if r.checked_add(40)? > d.len() || w32(d, r) != 0xb1a0 || d[r + 4] != 6 { return None; }
-        let (f, flen, t, tlen) = (r + w32(d, r + 16), w32(d, r + 20), r + w32(d, r + 32), w32(d, r + 36));
+        let (f, flen, t, tlen) = (r.checked_add(w32(d, r + 16))?, w32(d, r + 20), r.checked_add(w32(d, r + 32))?, w32(d, r + 36));
         if flen < 20 || f.checked_add(flen)? > d.len() { return None; }
-        let (row, dict, flags) = (w32(d, f + 4), w32(d, f + 8), w32(d, f + 16));
+        let (states, row, dict, flags) = (w32(d, f), w32(d, f + 4), w32(d, f + 8), w32(d, f + 16));
+        let b8 = flags & 4 != 0;
+        if states < 2 || row < if b8 { 4 } else { 8 } || states.checked_mul(row)?.checked_add(20)? > flen { return None; }
         let of = CpTrie::open(d, t, tlen)?;
-        Some(Rules { d, rows: f + 20, row, dict, head: flags & 2 != 0, b8: flags & 4 != 0, of })
+        Some(Rules { d, rows: f + 20, row, dict, head: flags & 2 != 0, b8, of })
     }
     fn cell(&self, r: usize, i: usize) -> usize {
         if self.b8 { crate::mem::at(self.d, r + i, 1); self.d[r + i] as usize } else { w16(self.d, r + i * 2) }
@@ -493,5 +495,94 @@ mod tests {
             while i < t.len() { i = w.after(i); print!("{i} "); }
             println!("<");
         }
+    }
+    #[test]
+    fn cptrie_18bit_and_rbbi_v6_8bit() {
+        let put16 = |b: &mut [u8], o: usize, v: u16| b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+        let put32 = |b: &mut [u8], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        // Synthetic 8-bit FAST UCPTrie with compressed 18-bit index-3 block (i3_block & 0x8000)
+        // data_len = 0x1_0010 (high bits 0x1 in options << 4), idx_len = 0x430
+        let (idx_len, data_len) = (0x430usize, 0x1_0010usize);
+        let tlen = 16 + idx_len * 2 + data_len;
+        let mut t = vec![0u8; tlen];
+        put32(&mut t, 0, 0x5472_6933); // "Tri3"
+        put16(&mut t, 4, 0x1002); // valueWidth=2 (8-bit), type=0 (FAST), data_len high nibble=1
+        put16(&mut t, 6, idx_len as u16);
+        put16(&mut t, 8, (data_len & 0xffff) as u16);
+        put16(&mut t, 14, 0x0082); // highStart = 0x82 << 9 = 0x1_0400
+        // c in 0x1_0000..0x1_0400: i1 = (c >> 14) + 0x400 - 4 = 0x400 -> i2_base = 0x401 -> i3_block = 0x8000 | 0x410
+        put16(&mut t, 16 + 0x400 * 2, 0x401);
+        put16(&mut t, 16 + 0x401 * 2, 0x8410);
+        // Group 0 (i3=0..7) at idx[0x410..0x419], Group 1 (i3=8..15) at idx[0x419..0x422]
+        // i3=0 (c=0x1_0000): top2=0b01 -> word0 bits 14..15 = 0x4000, low16=0x0000 -> block=0x1_0000
+        put16(&mut t, 16 + 0x410 * 2, 0x4000);
+        put16(&mut t, 16 + 0x411 * 2, 0x0000);
+        // i3=8 (j=0, c=0x1_0085): top2=0b01 -> 0x4000, low16=0x0000 -> block=0x1_0000, +5 = 0x1_0005
+        // i3=9 (j=1, c=0x1_0092): top2=0b01 -> 0x1000, low16=0x0000 -> block=0x1_0000, +2 = 0x1_0002
+        // i3=15 (j=7, c=0x1_00f3): top2=0b01 -> 0x0001, low16=0x0000 -> block=0x1_0000, +3 = 0x1_0003
+        put16(&mut t, 16 + 0x419 * 2, 0x5001);
+        let data_off = 16 + idx_len * 2;
+        t[data_off + 0x1_0000] = 3;
+        t[data_off + 0x1_0002] = 4;
+        t[data_off + 0x1_0003] = 5;
+        t[data_off + 0x1_0005] = 6;
+        t[data_off + data_len - 2] = 7; // high value
+        t[data_off + data_len - 1] = 9; // error value
+        let tb: &'static [u8] = Box::leak(t.into_boxed_slice());
+        let tr = CpTrie::open(tb, 0, tb.len()).unwrap();
+        assert_eq!((tr.get(0x1_0000), tr.get(0x1_0085), tr.get(0x1_0092), tr.get(0x1_00f3)), (3, 6, 4, 5));
+        assert_eq!((tr.get(0x1_0400), tr.get(0x11_0000)), (7, 9));
+
+        // Minimal RBBI v6 8-bit state table (RBBI_8BITS_ROWS = 4): 2 states, 7 bytes/row (4 classes: 0..3)
+        let r_off = 128usize; // after UDataInfo header; u16 at offset 0 is RBBIDataHeader offset
+        let f_off = 40usize;
+        let t_off = f_off + 36;
+        let mut r = vec![0u8; r_off + t_off + tb.len()];
+        put16(&mut r, 0, r_off as u16);
+        put32(&mut r, r_off, 0xb1a0);
+        r[r_off + 4] = 6;
+        put32(&mut r, r_off + 16, f_off as u32);
+        put32(&mut r, r_off + 20, 36); // 20 + 2 * 7 = 34 <= 36
+        put32(&mut r, r_off + 32, t_off as u32);
+        put32(&mut r, r_off + 36, tb.len() as u32);
+        put32(&mut r, r_off + f_off, 2); // numStates
+        put32(&mut r, r_off + f_off + 4, 7); // rowLen (3 + 4 classes)
+        put32(&mut r, r_off + f_off + 8, 3); // dictCategoriesStart
+        put32(&mut r, r_off + f_off + 16, 4); // RBBI_8BITS_ROWS
+        // state 1: class 3 (c=0x1_0000) -> state 0 (accept unconditional=1)
+        r[r_off + f_off + 20] = 1; // state 0 accepting=1
+        r[r_off + f_off + 20 + 7 + 3 + 3] = 0;
+        let rb: &'static [u8] = Box::leak(r.clone().into_boxed_slice());
+        let rl = Rules::open(rb).unwrap();
+        assert!(rl.b8 && !rl.spaceless(0x41) && rl.class(0x1_0000) >= rl.dict);
+        assert_eq!(rl.class(0x1_0000), 3);
+        assert_eq!(rl.next(&u("\u{10000}a"), 0), 2);
+        // Reject truncated fTableData and overflowing header offset
+        let mut bad = r.clone();
+        put32(&mut bad, r_off + 20, 33); // 20 + 2*7 = 34 > 33
+        assert!(Rules::open(Box::leak(bad.into_boxed_slice())).is_none());
+        let mut ovf = r;
+        put32(&mut ovf, r_off + 16, u32::MAX);
+        assert!(Rules::open(Box::leak(ovf.into_boxed_slice())).is_none());
+    }
+    #[test]
+    fn api32_brk_and_dicts() {
+        let Ok(p) = std::env::var("TINYDROID_SYS") else { return };
+        let map = |n: &str| -> &'static [u8] { Box::leak(std::fs::read(format!("{p}/apex/com.android.i18n/etc/icu/{n}68l.dat")).unwrap().into_boxed_slice()) };
+        let (first, world) = (map("icudt"), map("world"));
+        for n in ["char", "line", "word", "sent"] {
+            assert!(Rules::open(crate::natives::bundle::item(first, &format!("brkitr/{n}.brk")).unwrap()).is_some(), "failed to open brkitr/{n}.brk");
+        }
+        for n in ["line_loose", "line_normal", "line_strict", "title"] {
+            if let Some(b) = crate::natives::bundle::item(first, &format!("brkitr/{n}.brk")) {
+                assert!(Rules::open(b).is_some(), "failed to open brkitr/{n}.brk");
+            }
+        }
+        for f in words::FILES {
+            assert!(words::Words::open(crate::natives::bundle::item(world, &format!("brkitr/{f}.dict")).unwrap()).is_some(), "failed to open brkitr/{f}.dict");
+        }
+        let thai = words::Words::open(crate::natives::bundle::item(world, "brkitr/thaidict.dict").unwrap()).unwrap();
+        let t = u("ภาษาไทยสำหรับทดสอบ");
+        assert!(!ends(&thai, 0, &t).is_empty(), "Thai dictionary produced no word breaks");
     }
 }

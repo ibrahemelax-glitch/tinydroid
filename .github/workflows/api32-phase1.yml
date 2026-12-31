@@ -1,15 +1,6 @@
 name: api32-phase1
 on:
   workflow_dispatch:
-  push:
-    branches: [api32]
-    paths:
-      - 'tools/**'
-      - 'core/src/**'
-      - 'host/src/**'
-      - 'java/build.sh'
-      - 'tests/**'
-      - '.github/workflows/api32-phase1.yml'
 
 permissions:
   contents: read
@@ -340,7 +331,8 @@ jobs:
           assert "|2021a|" in tzv, f"unexpected tz_version: {tzv!r}"
           assert tzh == b"tzdata2021a\x00", f"unexpected tzdata header: {tzh!r}"
           # Note java/icu/translit66l.dat status
-          icu_lines.append(f"repo java/icu/translit66l.dat size: {os.path.getsize('java/icu/translit66l.dat')} B (deferred to Phase 2/3)")
+          tr66 = 'java/icu/translit66l.dat'
+          icu_lines.append(f"repo {tr66}: {os.path.getsize(tr66)} B" if os.path.exists(tr66) else f"repo {tr66}: removed (replaced by dynamic translit68l.dat in Phase 2)")
           write("icu-check.txt", "\n".join(icu_lines) + "\n")
           PY
 
