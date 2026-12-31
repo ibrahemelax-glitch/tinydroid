@@ -923,10 +923,10 @@ Part 5  Where the source code is
     It is used unchanged.
 
   OpenJDK classes (GPL-2.0 with Classpath exception): the folder ojluni/src/main of the project
-    platform/libcore of Android, tag android-11.0.0_r1, with the licence and the files that say how
+    platform/libcore of Android, tag android-12.1.0_r11, with the licence and the files that say how
     the classes are built. A copy is offered at the place where Tinydroid is offered, as the file
     openjdk-classes-src.tar.gz. The original:
-    https://android.googlesource.com/platform/libcore/+/refs/tags/android-11.0.0_r1/ojluni/src/main
+    https://android.googlesource.com/platform/libcore/+/refs/tags/android-12.1.0_r11/ojluni/src/main
 
   Mozilla's root certificates (MPL-2.0):
     https://hg.mozilla.org/projects/nss/file/tip/lib/ckfw/builtins/certdata.txt and

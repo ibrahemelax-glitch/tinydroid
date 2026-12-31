@@ -538,6 +538,7 @@ mod tests {
         let f_off = 40usize;
         let t_off = f_off + 36;
         let mut r = vec![0u8; r_off + t_off + tb.len()];
+        r[r_off + t_off..].copy_from_slice(tb);
         put16(&mut r, 0, r_off as u16);
         put32(&mut r, r_off, 0xb1a0);
         r[r_off + 4] = 6;

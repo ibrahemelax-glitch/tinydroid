@@ -294,7 +294,7 @@ jobs:
               for s in dex_strings(dex):
                   if pats.search(s) and len(s) < 120:
                       hits.setdefault(s, set()).add(bn)
-          for s in sorted(hits)[:80]:
+          for s in sorted(hits, key=lambda x: (0 if "icudt" in x.lower() or "translit" in x.lower() and "/" in x or "datapath" in x.lower() else 1, x))[:80]:
               log(f"  {s!r}: {sorted(hits[s])}")
           log(f"(total distinct matching strings: {len(hits)})")
 
@@ -361,7 +361,7 @@ jobs:
               tabs[ft[o:o+4].decode("latin1")] = struct.unpack_from(">II", ft, o + 8)
           if "STAT" in tabs:
               so, sl = tabs["STAT"]
-              maj, minv, sz, cnt, off, avcnt, avoff = struct.unpack_from(">HHHHIII", ft, so) if sl >= 20 else (0, 0, 0, 0, 0, 0, 0)
+              maj, minv, sz, cnt, off, avcnt, avoff, _ = struct.unpack_from(">HHHHIHIH", ft, so) if sl >= 20 else (0, 0, 0, 0, 0, 0, 0, 0)
               log(f"Roboto STAT: ver={maj}.{minv}, designAxes={cnt}, axisValues={avcnt}")
           if "fvar" in tabs:
               fo, fl = tabs["fvar"]
