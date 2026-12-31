@@ -5,27 +5,70 @@
 use super::font::unit;
 use super::words::{self, ends, which};
 use super::hyphen::{cuts, Edit};
-use crate::uchar::{w16, w32, Table};
+use crate::uchar::{w16, w32};
 
 /// The character that ends at `i`, and how many units it takes
 fn before(t: &[u16], i: usize) -> (u32, usize) { if i >= 2 && t[i - 1] & 0xfc00 == 0xdc00 && t[i - 2] & 0xfc00 == 0xd800 { unit(t, i - 2) } else { (t[i - 1] as u32, 1) } }
 
+/// ICU's UCPTrie (FAST, 8- or 16-bit values), used by RBBI format v6 (ICU 68+)
+#[derive(Clone, Copy)]
+struct CpTrie { d: &'static [u8], idx: usize, data: usize, data_len: usize, high: u32, b8: bool }
+impl CpTrie {
+    fn open(d: &'static [u8], t: usize, len: usize) -> Option<CpTrie> {
+        if len < 16 || t.checked_add(len)? > d.len() || w32(d, t) != 0x5472_6933 { return None; }
+        let opt = w16(d, t + 4);
+        let b8 = match opt & 7 { 0 => false, 2 => true, _ => return None };
+        if opt & 0x38 != 0 || (opt >> 6) & 3 != 0 { return None; }
+        let (idx_len, data_len) = (w16(d, t + 6), ((opt & 0xf000) << 4) | w16(d, t + 8));
+        let (idx, data) = (t + 16, t + 16 + idx_len * 2);
+        let need = 16 + idx_len * 2 + data_len * if b8 { 1 } else { 2 };
+        if idx_len < 0x400 || data_len < 2 || need > len { return None; }
+        Some(CpTrie { d, idx, data, data_len, high: (w16(d, t + 14) as u32) << 9, b8 })
+    }
+    fn get(&self, c: u32) -> usize {
+        let d = self.d;
+        let di = if c <= 0x7f { c as usize }
+        else if c <= 0xffff { w16(d, self.idx + (c as usize >> 6) * 2) + (c as usize & 63) }
+        else if c > 0x10_ffff { self.data_len - 1 }
+        else if c >= self.high { self.data_len - 2 }
+        else {
+            let i1 = (c as usize >> 14) + 0x400 - 4;
+            let i3_block = w16(d, self.idx + (w16(d, self.idx + i1 * 2) + ((c as usize >> 9) & 0x1f)) * 2);
+            let i3 = (c as usize >> 4) & 0x1f;
+            let block = if i3_block & 0x8000 == 0 {
+                w16(d, self.idx + (i3_block + i3) * 2)
+            } else {
+                let b = (i3_block & 0x7fff) + (i3 & !7) + (i3 >> 3);
+                let j = i3 & 7;
+                ((w16(d, self.idx + b * 2) << (2 + 2 * j)) & 0x3_0000) | w16(d, self.idx + (b + 1 + j) * 2)
+            };
+            block + (c as usize & 0xf)
+        };
+        if self.b8 { crate::mem::at(d, self.data + di, 1); d[self.data + di] as usize } else { w16(d, self.data + di * 2) }
+    }
+}
 
 /// One set of rules: a table of states, and one that knows the class of every character.
 #[derive(Clone, Copy)]
-pub struct Rules { d: &'static [u8], rows: usize, row: usize, head: bool, of: Table }
+pub struct Rules { d: &'static [u8], rows: usize, row: usize, dict: usize, head: bool, b8: bool, of: CpTrie }
 impl Rules {
     /// `d`: a piece of ICU's data file, from its first byte on
     pub fn open(d: &'static [u8]) -> Option<Rules> {
         if d.len() < 200 { return None; }
         let r = w16(d, 0);
-        if w32(d, r) != 0xb1a0 || d[r + 4] != 5 { return None; }
-        let (f, t) = (r + w32(d, r + 16), r + w32(d, r + 32));
-        Some(Rules { d, rows: f + 16, row: w32(d, f + 4), head: w32(d, f + 8) & 2 != 0, of: Table::new(d, t) })
+        if r.checked_add(40)? > d.len() || w32(d, r) != 0xb1a0 || d[r + 4] != 6 { return None; }
+        let (f, flen, t, tlen) = (r + w32(d, r + 16), w32(d, r + 20), r + w32(d, r + 32), w32(d, r + 36));
+        if flen < 20 || f.checked_add(flen)? > d.len() { return None; }
+        let (row, dict, flags) = (w32(d, f + 4), w32(d, f + 8), w32(d, f + 16));
+        let of = CpTrie::open(d, t, tlen)?;
+        Some(Rules { d, rows: f + 20, row, dict, head: flags & 2 != 0, b8: flags & 4 != 0, of })
     }
-    fn class(&self, c: u32) -> usize { self.of.get(c) & 0x3fff }
+    fn cell(&self, r: usize, i: usize) -> usize {
+        if self.b8 { crate::mem::at(self.d, r + i, 1); self.d[r + i] as usize } else { w16(self.d, r + i * 2) }
+    }
+    fn class(&self, c: u32) -> usize { self.of.get(c) }
     /// A dictionary should have a look.
-    fn spaceless(&self, c: u16) -> bool { self.of.get(c as u32) & 0x4000 != 0 }
+    fn spaceless(&self, c: u16) -> bool { self.class(c as u32) >= self.dict }
     /// The first place after `from` where the rules allow a cut. `from` is such a place itself.
     pub fn next(&self, t: &[u16], from: usize) -> usize {
         if from >= t.len() { return t.len(); }
@@ -37,11 +80,11 @@ impl Rules {
         let (mut head, mut over) = (self.head, false);
         loop {
             let k = if head { 2 } else if over { 1 } else { self.class(c) };
-            let s = w16(self.d, r + 8 + k * 2);
+            let s = self.cell(r, 3 + k);
             r = self.rows + s * self.row;
-            let (fits, look) = (w16(self.d, r), w16(self.d, r + 2));
-            if fits == 0xffff { if !head { end = i; } } else if fits != 0 { if let Some(m) = maybe.iter().find(|m| m.0 == fits) { return m.1; } }
-            if look != 0 { match maybe.iter_mut().find(|m| m.0 == look) { Some(m) => m.1 = i, None => maybe.push((look, i)) } }
+            let (fits, look) = (self.cell(r, 0), self.cell(r, 1));
+            if fits == 1 { if !head { end = i; } } else if fits > 1 { if let Some(m) = maybe.iter().find(|m| m.0 == fits) { return m.1; } }
+            if look > 1 { match maybe.iter_mut().find(|m| m.0 == look) { Some(m) => m.1 = i, None => maybe.push((look, i)) } }
             if s == 0 || over { break; }
             if head { head = false; continue; }
             if i < t.len() { let u = unit(t, i); c = u.0; i += u.1; } else { over = true; }
@@ -394,7 +437,9 @@ mod tests {
     }
     #[test]
     fn paragraphs() {
-        if rules("line").is_none() { return; }
+        let Some(lr) = rules("line") else { return };
+        assert!(lr.spaceless(0x0e01) && !lr.spaceless(b'a' as u16));
+        assert!(Rules::open(&[]).is_none() && Rules::open(&[0; 250]).is_none());
         assert_eq!(lines("one two three", 7, 0, "line"), ["one two ", "three"]);
         assert_eq!(lines("onetwothree", 4, 0, "line"), ["onet", "woth", "ree"]);
         assert_eq!(lines("a onetwothree", 4, 0, "line"), ["a ", "onet", "woth", "ree"]);
