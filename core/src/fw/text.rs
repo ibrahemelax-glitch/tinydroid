@@ -45,7 +45,7 @@ fn varied(vm: &mut Vm, f: Rc<Font>, axes: &Axes) -> Rc<Font> {
     if axes.is_empty() { return f; }
     vm.ext.fw.font_id += 1;
     match f.vary(axes, vm.ext.fw.font_id) {
-        Some(mut g) => { if !axes.iter().any(|a| a.0 == u32::from_be_bytes(*b"wght")) { g.weight = f.weight; } g.italic = f.italic; Rc::new(g) }
+        Some(mut g) => { if !axes.iter().any(|a| a.0 == u32::from_be_bytes(*b"wght")) { g.weight = f.weight; } if !axes.iter().any(|a| a.0 == u32::from_be_bytes(*b"ital")) { g.italic = f.italic; } Rc::new(g) }
         None => f,
     }
 }
@@ -320,8 +320,10 @@ pub fn register(n: &mut Nats) {
         let b = if a.j(0) == 0 { let p = Paint::default(); face_of(vm, &p) } else { face(a.j(0)) };
         let mut weight = b.weight;
         if let Some(w) = ax.iter().find(|a| a.0 == u32::from_be_bytes(*b"wght")) { weight = w.1 as u16; }
+        let mut italic = b.italic;
+        if let Some(it) = ax.iter().rev().find(|a| a.0 == u32::from_be_bytes(*b"ital")) { italic = it.1 >= 0.5; }
         let fams = b.fams.iter().map(|f| Rc::new(Family { fonts: f.fonts.iter().map(|x| varied(vm, x.clone(), &ax)).collect() })).collect();
-        Ok(crate::handle(Rc::new(Face { fams, weight, italic: b.italic })))
+        Ok(crate::handle(Rc::new(Face { fams, weight, italic })))
     });
     n.n("nativeCreateWeightAlias", |vm, a| Ok(sty(vm, a.j(0), |b| (a.i(2) as u16, b.italic))));
     n.n("nativeGetReleaseFunc", |_, _| Ok(crate::finalizer::<Rc<Face>>()));

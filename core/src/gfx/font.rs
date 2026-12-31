@@ -230,6 +230,7 @@ impl Font {
             let (tag, lo, def, hi) = (u32b(d, o), fixed(d, o + 4), fixed(d, o + 8), fixed(d, o + 12));
             let v = want.iter().rev().find(|w| w.0 == tag).map_or(def, |w| w.1).max(lo).min(hi);
             if tag == u32::from_be_bytes(*b"wght") { f.weight = v as u16; }
+            if tag == u32::from_be_bytes(*b"ital") && want.iter().any(|w| w.0 == tag) { f.italic = v >= 0.5; }
             let mut x = if v < def { (v - def) / (def - lo) } else if v > def { (v - def) / (hi - def) } else { 0. };
             if avar != 0 {
                 // piecewise linear correction of the axis
@@ -978,5 +979,23 @@ mod tests {
         let mut v = vec![];
         let r = Shaper::default().shape(&[0xdc00, 65], 0..2, &p, &face, Some(&mut v), Way::One(false));
         assert_eq!((r.gs[0].g, r.gs.len()), (f.glyph(0xfffd), 2));
+    }
+    #[test]
+    fn variable_roboto_axes() {
+        let Some(f) = font("Roboto-Regular.ttf") else { return };
+        let (wght, ital) = (u32::from_be_bytes(*b"wght"), u32::from_be_bytes(*b"ital"));
+        let axes = f.axes();
+        assert!(axes.contains(&wght) && axes.contains(&ital), "expected wght and ital axes, got {axes:?}");
+        let bold = f.vary(&[(wght, 700.)], 2).unwrap();
+        assert_eq!((bold.weight, bold.italic), (700, false));
+        let italic = f.vary(&[(ital, 1.)], 3).unwrap();
+        assert_eq!((italic.weight, italic.italic), (400, true));
+        let upright = italic.vary(&[(ital, 0.)], 4).unwrap();
+        assert_eq!((upright.weight, upright.italic), (400, false));
+        let both = f.vary(&[(wght, 700.), (ital, 1.)], 5).unwrap();
+        assert_eq!((both.weight, both.italic), (700, true));
+        // bold changes advance or outline relative to regular
+        let g = f.glyph('H' as u32);
+        assert!(bold.advance(g) != f.advance(g) || bold.outline(g).bounds().r != f.outline(g).bounds().r, "wght=700 did not vary 'H'");
     }
 }

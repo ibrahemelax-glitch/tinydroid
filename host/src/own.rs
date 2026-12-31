@@ -3,8 +3,8 @@
 //! exactly that. So a program that is given away has these files inside of itself (tools/dist*.sh) and puts them back.
 use tinydroid_core::zip::Zip;
 static OWN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/own.zip"));
-/// The last one: what android.icu.text.Transliterator knows, which older images do not have (java/icu: ICU 66.1, Unicode license)
-const FILES: [&str; 3] = ["system/framework/tinydroid.dex", "system/app/home.apk", "apex/com.android.i18n/etc/icu/translit66l.dat"];
+/// The last one: what android.icu.text.Transliterator knows, extracted from the system image ICU data (tools/mkimage.py: ICU 68.2, Unicode license)
+const FILES: [&str; 3] = ["system/framework/tinydroid.dex", "system/app/home.apk", "apex/com.android.i18n/etc/icu/translit68l.dat"];
 /// The version it was of, if it had to be put right: for the log
 pub static WAS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Says which version the image is of, for a glance at each start

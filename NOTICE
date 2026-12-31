@@ -349,13 +349,14 @@ Changes: The classes of 20 libraries were put together and laid out in a new ord
 and tools/arrange.py; what the classes do was not changed. The resources of the framework were
 reduced to English and Indonesian and to one screen density, the fonts to 18 files. The file
 words.arsc has the table of these resources once more, with the words that apps show in 80 other
-languages. The data of ICU lie in two files, those of all languages but these two in world66l.dat.
+languages. The data of ICU lie in three files: core locale data in icudt68l.dat, all other
+languages in world68l.dat, and transliteration rules in translit68l.dat.
 The files libcrypto.so and libssl.so have the names libcrypt0.so and libss1.so. Root certificates
 were added (3.13). The scripts that do this are tools/mkimage.py and tools/arrange.py in the source
 code of Tinydroid. These changes were made on the date that the files in the folder bear.
 
 The files tinydroid.dex and home.apk in this folder are part of Tinydroid itself. The files
-translit66l.dat and world66l.dat belong to 3.5.
+translit68l.dat and world68l.dat belong to 3.5.
 
 3.1  The Android framework
 --------------------------
@@ -498,17 +499,17 @@ translit66l.dat and world66l.dat belong to 3.5.
     Licence: [Apache-2.0]
 
 
-3.5  ICU: classes android.icu, the files icudt66l.dat, world66l.dat, icu_tzdata.dat and
-     translit66l.dat
+3.5  ICU: classes android.icu, the files icudt68l.dat, world68l.dat, icu_tzdata.dat and
+     translit68l.dat
 ---------------------------------------------------------------------------------------
 
-  International Components for Unicode 66.1 and data of the Unicode Common Locale Data Repository
+  International Components for Unicode 68.2 and data of the Unicode Common Locale Data Repository
       Copyright (c) 1991-2020 Unicode, Inc. All rights reserved.
       Copyright (c) 1995-2016 International Business Machines Corporation and others. All rights
         reserved.
     The tables of character sets are left out of the data files.
     Licence: [Unicode]; parts from before ICU 58: [ICU]; the lists of Chinese, Japanese, Lao and
-             Burmese words in world66l.dat: [ICU-words]
+             Burmese words in world68l.dat: [ICU-words]
 
 
 3.6  Conscrypt and BoringSSL

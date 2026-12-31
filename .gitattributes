@@ -3,4 +3,3 @@
 # written by others or by a script: GitHub does not count these as our code, and folds them in a change
 core/sqlite/sqlite3.c linguist-vendored linguist-generated
 java/words/words.txt linguist-generated
-java/icu/translit66l.dat linguist-generated

@@ -6,13 +6,13 @@ bash tools/licences.sh "$I" "$(dirname "$O")"; python3 -B tools/mkimage.py --wor
 # a program with the switches for scripts, which the one for the package does not have
 cargo build --profile quick -p tinydroid
 # what belongs to this very version goes into the program, too (host/src/own.rs)
-rm -rf target/own target/own.zip; mkdir -p target/own/system/framework target/own/system/app; cp target/tinydroid.dex target/own/system/framework/; cp target/home.apk target/own/system/app/; I18N=apex/com.android.i18n/etc/icu; mkdir -p target/own/$I18N; cp java/icu/translit66l.dat target/own/$I18N/
-(cd target/own && zip -q -9 ../own.zip system/framework/tinydroid.dex system/app/home.apk $I18N/translit66l.dat); export TINYDROID_OWN=$PWD/target/own.zip
+rm -rf target/own target/own.zip; mkdir -p target/own/system/framework target/own/system/app; cp target/tinydroid.dex target/own/system/framework/; cp target/home.apk target/own/system/app/; I18N=apex/com.android.i18n/etc/icu; mkdir -p target/own/$I18N; cp "$I/$I18N/translit68l.dat" target/own/$I18N/
+(cd target/own && zip -q -9 ../own.zip system/framework/tinydroid.dex system/app/home.apk $I18N/translit68l.dat); export TINYDROID_OWN=$PWD/target/own.zip
 # (messages about faults name the file, but not where the libraries lie on the machine that builds)
 cargo build --release -p tinydroid --no-default-features --config "target.x86_64-unknown-linux-gnu.rustflags=['--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=/cargo']"
 mkdir -p $D
 cp target/release/tinydroid README.md LICENSE NOTICE $D/; cp -a "$I" $D/image
-cp target/tinydroid.dex $D/image/system/framework/; cp target/home.apk $D/image/system/app/; cp java/icu/translit66l.dat $D/image/$I18N/; python3 -B tools/words.py $D/image
+cp target/tinydroid.dex $D/image/system/framework/; cp target/home.apk $D/image/system/app/; python3 -B tools/words.py $D/image
 # (an image that java.sh has not seen)
 python3 tools/arrange.py $D/image
 # the class index and what is known about the methods of the platform (core/src/facts.rs) are made on the first start, the latter in its pauses; ship them

@@ -258,7 +258,7 @@ def icu_write(dst, head, keep):
 def icu_first(p, locales):
     """Is this part of ICU's data in the first file, which has what every device needs? None: in neither"""
     b = p.split('/')[-1]; want = set(locales) | {'id', 'root', 'res_index', 'pool', 'supplementalData', 'en', 'en_US', 'en_US_POSIX', 'en_001', 'id_ID', 'in', 'in_ID'}
-    # what is in translit/ comes from java/icu (tools/dev/java.sh), old encodings from core/src/natives/charset.bin
+    # what is in translit/ goes into translit68l.dat (world_icu), old encodings from core/src/natives/charset.bin
     if p.startswith('translit/') or b.endswith('.cnv'): return None
     if b.endswith('.dict'): return False
     if p.startswith('rbnf/') or p.startswith('coll/') and b != 'ucadata.icu': return b[:-4] in want
@@ -271,11 +271,17 @@ def icu_file(root):
     f = next((os.path.join(r, x) for r, _, fs in os.walk(os.path.join(root, 'apex')) for x in fs if x.startswith('icudt') and x.endswith('.dat')), None)
     return f or sys.exit(f'there is no data of ICU in {root}')
 def world_icu(image, sysroot=None):
-    """Every other language, in a file of its own beside the first one. It is mapped, so only the pages of the languages in use are ever read."""
-    f = icu_file(image); dst = os.path.join(os.path.dirname(f), os.path.basename(f).replace('icudt', 'world'))
-    if not sysroot: return os.path.exists(dst) or sys.exit(f'{image} knows only English and Indonesian. For all languages: tools/mkimage.py --world {image} SYSROOT, or tools/dev/setup.sh, which fetches one and does that')
-    h, all = icu_items(icu_file(sysroot)); keep = [x for x in all if icu_first(x[0].split('/', 1)[1], ['en', 'in']) is False]
+    """Every other language and transliteration rules, in files of their own beside the first one. They are mapped, so only the pages in use are ever read."""
+    f = icu_file(image); d = os.path.dirname(f); base = os.path.basename(f)
+    dst = os.path.join(d, base.replace('icudt', 'world'))
+    tr = os.path.join(d, base.replace('icudt', 'translit'))
+    if not sysroot: return (os.path.exists(dst) and os.path.exists(tr)) or sys.exit(f'{image} lacks {os.path.basename(dst)} or {os.path.basename(tr)}. For all languages and transliteration: tools/mkimage.py --world {image} SYSROOT, or tools/dev/setup.sh, which fetches one and does that')
+    h, all = icu_items(icu_file(sysroot))
+    keep = [x for x in all if icu_first(x[0].split('/', 1)[1], ['en', 'in']) is False]
+    translit = [x for x in all if x[0].split('/', 1)[1].startswith('translit/')]
+    if not translit: sys.exit(f'no translit/ items found in ICU data of {sysroot}')
     print(f'  icu data of other languages: {icu_write(dst, h, keep) >> 10} KiB, {len(keep)} items')
+    print(f'  icu translit data: {icu_write(tr, h, translit) >> 10} KiB, {len(translit)} items')
 
 def der(d, o):
     """Kind, start and end of the DER value at o"""
