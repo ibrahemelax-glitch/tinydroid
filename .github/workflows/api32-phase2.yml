@@ -73,7 +73,28 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B tools/mkimage.py --world image
-          python3 -B tools/words.py image
+          python3 - "$OUT" <<'PY'
+          import struct, sys, zipfile
+          d = zipfile.ZipFile("image/system/framework/framework-res.apk").read("resources.arsc")
+          u16 = lambda o: struct.unpack_from("<H", d, o)[0]
+          u32 = lambda o: struct.unpack_from("<I", d, o)[0]
+          p = 12 + u32(16)
+          chunks = []
+          while p < len(d):
+              t, hs, sz = u16(p), u16(p + 2), u32(p + 4)
+              chunks.append((hex(t), hs, sz, p))
+              if sz == 0: break
+              p += sz
+          info = f"framework-res resources.arsc: len={len(d)}, pkg_count={u32(8)}, pool_size={u32(16)}, top_chunks={chunks[:10]}"
+          print(info)
+          open(sys.argv[1] + "/arsc-check.txt", "w").write(info + "\n")
+          PY
+          set +e
+          python3 -B tools/words.py image 2>&1 | tee -a "$OUT/arsc-check.txt"
+          wrc=${PIPESTATUS[0]}
+          echo "WORDS_EXIT=$wrc" >> "$OUT/arsc-check.txt"
+          if [ "$wrc" -ne 0 ]; then echo "words.py ($wrc)" >> "$FAILS"; fi
+          set -euo pipefail
           python3 - "$OUT" <<'PY'
           import glob, os, re, struct, sys
 
