@@ -18,7 +18,7 @@ pub(super) fn u32b(d: &[u8], o: usize) -> u32 { (u16b(d, o) as u32) << 16 | u16b
 pub struct Font {
     pub d: &'static [u8], pub id: u32, glyf: usize, loca: usize, long: bool, hmtx: usize, nh: u16, cmap: usize, cfmt: u16, pub upem: f32, pub ng: u16,
     pub asc: f32, pub desc: f32, pub gap: f32, pub weight: u16, pub italic: bool, pub(super) kern: usize, cff: Option<Cff>, cbdt: (usize, usize), pub(super) colr: (usize, usize), pub path: String,
-    ascii: [u16; 128], under: (f32, f32), pub top: f32, pub bottom: f32, ttc: usize, var: Option<Var>,
+    ascii: [u16; 128], under: (f32, f32), pub top: f32, pub bottom: f32, pub ttc: usize, var: Option<Var>,
     // substitutions of glyphs and their positions, and where those of a feature are, once somebody has asked
     pub(super) subst: usize, pub(super) place: usize, asked: RefCell<Vec<([u8; 4], [u8; 4], Rc<Vec<usize>>)>>,
     /// Pairs that were looked up: both glyphs, how much closer they stand; letters below 128 with which a ligature begins, and how long the longest one is
@@ -31,7 +31,7 @@ pub struct Font {
 /// Where a variable font stands in its design space: normalised coordinates,
 /// the tables with outline and width changes, and how much each region of the
 /// width table counts at this point.
-struct Var { at: Vec<f32>, gvar: usize, hvar: usize, regions: Vec<f32> }
+struct Var { at: Vec<f32>, gvar: usize, hvar: usize, regions: Vec<f32>, settings: Vec<(u32, f32)> }
 pub(super) fn f2(d: &[u8], o: usize) -> f32 { i16b(d, o) as f32 / 16384. }
 pub(super) fn fixed(d: &[u8], o: usize) -> f32 { u32b(d, o) as i32 as f32 / 65536. }
 fn table(d: &[u8], ttc: usize, n: &[u8; 4]) -> usize {
@@ -215,6 +215,10 @@ impl Font {
         if o == 0 { return vec![]; }
         (0..u16b(d, o + 8) as usize).map(|i| u32b(d, o + u16b(d, o + 4) as usize + i * u16b(d, o + 10) as usize)).collect()
     }
+    /// The variation settings applied to this font instance.
+    pub fn settings(&self) -> &[(u32, f32)] {
+        self.var.as_ref().map_or(&[], |v| &v.settings)
+    }
     /// The same font at another point of its design space; None if it has none.
     pub fn vary(&self, want: &[(u32, f32)], id: u32) -> Option<Font> {
         let d = self.d;
@@ -225,12 +229,15 @@ impl Font {
         let mut f = Font::open(d, self.ttc, &self.path, id)?;
         let mut m = avar + 8;
         let mut at = vec![];
+        let mut settings = vec![];
         for i in 0..n {
             let o = a + i * z;
             let (tag, lo, def, hi) = (u32b(d, o), fixed(d, o + 4), fixed(d, o + 8), fixed(d, o + 12));
-            let v = want.iter().rev().find(|w| w.0 == tag).map_or(def, |w| w.1).max(lo).min(hi);
+            let picked = want.iter().rev().find(|w| w.0 == tag);
+            let v = picked.map_or(def, |w| w.1).max(lo).min(hi);
+            if picked.is_some() { settings.push((tag, v)); }
             if tag == u32::from_be_bytes(*b"wght") { f.weight = v as u16; }
-            if tag == u32::from_be_bytes(*b"ital") && want.iter().any(|w| w.0 == tag) { f.italic = v >= 0.5; }
+            if tag == u32::from_be_bytes(*b"ital") && picked.is_some() { f.italic = v >= 0.5; }
             let mut x = if v < def { (v - def) / (def - lo) } else if v > def { (v - def) / (hi - def) } else { 0. };
             if avar != 0 {
                 // piecewise linear correction of the axis
@@ -243,7 +250,7 @@ impl Font {
         }
         let mut regions = vec![];
         if hvar != 0 { let s = hvar + u32b(d, hvar + 4) as usize; let r = s + u32b(d, s + 2) as usize; let na = u16b(d, r) as usize; for i in 0..u16b(d, r + 2) as usize { regions.push((0..na.min(at.len())).map(|k| { let o = r + 4 + (i * na + k) * 6; along(at[k], f2(d, o), f2(d, o + 2), f2(d, o + 4)) }).product()); } }
-        f.var = Some(Var { at, gvar, hvar, regions });
+        f.var = Some(Var { at, gvar, hvar, regions, settings });
         Some(f)
     }
     fn cff(d: &'static [u8], o: usize) -> Option<Cff> {

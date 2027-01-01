@@ -372,8 +372,19 @@ pub fn register(n: &mut Nats) {
     });
     n.n("nGetReleaseNativeFont", |_, _| Ok(crate::finalizer::<Rc<Font>>()));
     n.class("Landroid/graphics/fonts/Font;");
+    fn fnt(h: i64) -> &'static Rc<Font> { unsafe { &*(h as usize as *const Rc<Font>) } }
     n.n("nGetReleaseNativeFont", |_, _| Ok(crate::finalizer::<Rc<Font>>()));
-    n.n("nGetPackedStyle", |_, a| { let f = unsafe { &*(a.j(0) as usize as *const Rc<Font>) }; Ok((f.weight as u64 & 0xffff) | ((f.italic as u64) << 16)) });
+    n.n("nGetPackedStyle", |_, a| { let f = fnt(a.j(0)); Ok((f.weight as u64 & 0xffff) | ((f.italic as u64) << 16)) });
+    n.n("nGetFontPath", |vm, a| { let p = fnt(a.j(0)).path.clone(); Ok(vm.str_new(&p) as u64) });
+    n.n("nGetIndex", |_, a| Ok(fnt(a.j(0)).ttc as u64));
+    n.n("nGetAxisCount", |_, a| Ok(fnt(a.j(0)).settings().len() as u64));
+    n.n("nGetAxisInfo", |_, a| { let &(tag, val) = fnt(a.j(0)).settings().get(a.u(2) as usize).unwrap_or(&(0, 0.)); Ok(((tag as u64) << 32) | (val.to_bits() as u64)) });
+    n.n("nGetLocaleList", |vm, _| Ok(vm.str_new("") as u64));
+    n.n("nCloneFont", |_, a| Ok(crate::handle(fnt(a.j(0)).clone())));
+    n.n("nNewByteBuffer", |vm, a| { let f = fnt(a.j(0)); let (at, len) = (f.d.as_ptr() as u64, f.d.len() as u32); let k = vm.boot("Ljava/nio/DirectByteBuffer;"); super::os::mk(vm, k, "(JI)V", &[at as u32, (at >> 32) as u32, len]) });
+    n.n("nGetBufferAddress", |_, a| Ok(fnt(a.j(0)).d.as_ptr() as u64));
+    n.n("nGetSourceId", |_, a| Ok(fnt(a.j(0)).id as u64));
+    n.n("nGetMinikinFontPtr", |_, a| Ok(Rc::as_ptr(fnt(a.j(0))) as usize as u64));
     n.class("Landroid/graphics/fonts/FontFamily$Builder;");
     n.n("nInitBuilder", |_, _| Ok(crate::handle(Vec::<Rc<Font>>::new())));
     n.n("nAddFont", |_, a| { fams(a.j(0)).push(unsafe { &*(a.j(2) as usize as *const Rc<Font>) }.clone()); Ok(0) });
