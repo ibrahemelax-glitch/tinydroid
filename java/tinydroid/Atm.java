@@ -753,6 +753,35 @@ public abstract class Atm extends IActivityTaskManager.Stub {
     }
     public ParceledListSlice getRecentTasks(int m, int f, int u) { return new ParceledListSlice<>(new ArrayList<ActivityManager.RecentTaskInfo>()); }
     public android.graphics.Point getAppTaskThumbnailSize() { return new android.graphics.Point(64, 64); }
+    private IActivityClientController client;
+    public IActivityClientController getActivityClientController() { if (client == null) client = Sys.implement(Client.class); return client; }
+    public abstract static class Client extends IActivityClientController.Stub {
+        public void activityPaused(IBinder t) { me.activityPaused(t); }
+        public void activityResumed(IBinder t, boolean s) { me.activityResumed(t); }
+        public void activityTopResumedStateLost() { me.activityTopResumedStateLost(); }
+        public void activityIdle(IBinder t, Configuration c, boolean s) { me.activityIdle(t, c, s); }
+        public void activityStopped(IBinder t, Bundle b, PersistableBundle p, CharSequence d) { me.activityStopped(t, b, p, d); }
+        public void activityDestroyed(IBinder t) { me.activityDestroyed(t); }
+        public boolean finishActivity(IBinder t, int code, Intent data, int task) { return me.finishActivity(t, code, data, task); }
+        public boolean finishActivityAffinity(IBinder t) { return me.finishActivityAffinity(t); }
+        public void finishSubActivity(IBinder t, String who, int req) { me.finishSubActivity(t, who, req); }
+        public void dismissKeyguard(IBinder t, com.android.internal.policy.IKeyguardDismissCallback cb, CharSequence text) { me.dismissKeyguard(t, cb, text); }
+        public void onBackPressedOnTaskRoot(IBinder t, IRequestFinishCallback cb) { me.onBackPressedOnTaskRoot(t, cb); }
+        public ComponentName getCallingActivity(IBinder t) { return me.getCallingActivity(t); }
+        public String getCallingPackage(IBinder t) { return me.getCallingPackage(t); }
+        public String getLaunchedFromPackage(IBinder t) { return me.getLaunchedFromPackage(t); }
+        public int getLaunchedFromUid(IBinder t) { return me.getLaunchedFromUid(t); }
+        public int getTaskForActivity(IBinder t, boolean root) { return me.getTaskForActivity(t, root); }
+        public int getDisplayId(IBinder t) { return android.view.Display.DEFAULT_DISPLAY; }
+        public boolean isTopOfTask(IBinder t) { return me.isTopOfTask(t); }
+        public boolean willActivityBeVisible(IBinder t) { return me.willActivityBeVisible(t); }
+        public void setRequestedOrientation(IBinder t, int o) { me.setRequestedOrientation(t, o); }
+        public int getRequestedOrientation(IBinder t) { return me.getRequestedOrientation(t); }
+        public boolean moveActivityTaskToBack(IBinder t, boolean non) { return me.moveActivityTaskToBack(t, non); }
+        public boolean convertToTranslucent(IBinder t, Bundle o) { return me.convertToTranslucent(t, o); }
+        public boolean convertFromTranslucent(IBinder t) { return me.convertFromTranslucent(t); }
+        public boolean navigateUpTo(IBinder t, Intent i, int code, Intent data) { return me.navigateUpTo(t, i, code, data); }
+    }
     /** Host pressed back and no window took it. */
     void backFallback() { Act a = top(); if (a != null) finishActivity(a.token, 0, null, 0); }
 }
