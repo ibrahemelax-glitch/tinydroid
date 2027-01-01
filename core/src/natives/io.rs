@@ -80,9 +80,15 @@ pub fn shared_size(vm: &mut Vm, fd: i32) -> Option<u64> { vm.ext.files.ashmem(fd
 pub fn shared_prot(vm: &mut Vm, fd: i32, prot: i32) -> Result<(), i32> { vm.ext.files.get(fd)?; vm.ext.files.ashmem(fd).ok_or(25)?.protect(prot) }
 pub fn new_fd(vm: &mut Vm, fd: i32) -> Ref {
     let c = vm.boot("Ljava/io/FileDescriptor;");
+    let obj_c = vm.boot("Ljava/lang/Object;");
     let o = vm.heap.new_obj(c);
     let f = vm.field_off(c, "descriptor");
     vm.heap.w32(o, f, fd as u32);
+    // API 32 FileDescriptor.release$ synchronizes on releaseLock (normally initialized by <init>).
+    if let Some(lf) = vm.find_field(c, b"releaseLock", None).map(|f| f.off()) {
+        let lk = vm.heap.new_obj(obj_c);
+        vm.heap.wref(o, lf, lk);
+    }
     o
 }
 fn path(vm: &Vm, r: Ref) -> Result<String, Trap> { if r == 0 { err(NPE, "path == null") } else { Ok(vm.str_get(r)) } }
