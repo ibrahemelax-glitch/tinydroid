@@ -17,7 +17,7 @@ public abstract class Wm extends IWindowManager.Stub {
     static Wm get() { if (me == null) me = Sys.implement(Wm.class); return me; }
 
     static class Win {
-        IWindow client; Id id; WindowManager.LayoutParams a; Win parent; InputChannel in; SurfaceControl sc; final Rect frame = new Rect(); final android.graphics.Point told = new android.graphics.Point(); int reqW, reqH, vis = View.GONE, order, rank; boolean drawn; Splash splash; InsetsState wants; IBinder app; /* the display of the app that it lies on, if not on the screen */ Boards.Board on;
+        IWindow client; Id id; WindowManager.LayoutParams a; Win parent; InputChannel in; SurfaceControl sc; final Rect frame = new Rect(); final android.graphics.Point told = new android.graphics.Point(); int reqW, reqH, vis = View.GONE, order, rank; boolean drawn; Splash splash; InsetsVisibilities wants; IBinder app; /* the display of the app that it lies on, if not on the screen */ Boards.Board on;
         boolean shown() { return sc != null && vis == View.VISIBLE && (parent == null || parent.shown()); }
         int z() { return parent == null ? rank * 100 : parent.z() + sub(a.type); }
     }
@@ -616,35 +616,32 @@ public abstract class Wm extends IWindowManager.Stub {
     public int getDockedStackSide() { return -1; }
     public int getPreferredOptionsPanelGravity(int d) { return Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM; }
     public void getStableInsets(int d, Rect r) { r.set(0, d == 0 ? barHeight() : 0, 0, 0); }
-    public boolean getWindowInsets(WindowManager.LayoutParams a, int d, Rect c, Rect s, DisplayCutout.ParcelableWrapper cut, InsetsState out) {
-        if (d != 0) { out.set(new InsetsState(), true); c.setEmpty(); s.setEmpty(); return false; }
-        out.set(insets(null), true); c.set(0, barHidden ? 0 : barHeight(), 0, 0); s.set(0, barHeight(), 0, 0); return false;
+    @Override public boolean getWindowInsets(WindowManager.LayoutParams a, int d, InsetsState out) {
+        if (d != 0) { out.set(new InsetsState(), true); return false; }
+        out.set(insets(null), true); return false;
     }
     public Region getCurrentImeTouchRegion() { return new Region(); }
 
     abstract static class Session extends IWindowSession.Stub {
         Wm wm;
         public IWindowId getWindowId(IBinder t) { Win w = wm.of(t); if (w == null) return null; if (w.id == null) w.id = new Id(w); return w.id; }
-        public int addToDisplayAsUser(IWindow c, int seq, WindowManager.LayoutParams a, int vis, int disp, int user, Rect frame, Rect ci, Rect si, DisplayCutout.ParcelableWrapper cut, InputChannel ch, InsetsState st, InsetsSourceControl[] ctl) {
+        @Override public int addToDisplayAsUser(IWindow c, WindowManager.LayoutParams a, int vis, int disp, int user, InsetsVisibilities reqVis, InputChannel ch, InsetsState st, InsetsSourceControl[] ctl) {
             Win w = new Win();
             w.client = c;
             w.a = new WindowManager.LayoutParams();
             w.a.copyFrom(a);
             w.order = ++wm.orders;
             w.on = Boards.of(disp);
+            w.wants = reqVis != null ? new InsetsVisibilities(reqVis) : null;
             if (disp != 0 && w.on == null) return WindowManagerGlobal.ADD_INVALID_DISPLAY;
             if (a.type >= 1000 && a.type < 2000) { w.parent = wm.of(a.token); if (w.parent == null) return WindowManagerGlobal.ADD_BAD_SUBWINDOW_TOKEN; w.on = w.parent.on; }
             if (ch != null) { InputChannel[] p = InputChannel.openInputChannelPair("w"); w.in = p[0]; p[1].copyTo(ch); }
             if (w.on == null) { wm.wins.add(w); wm.restack(); } else { w.rank = w.order; Boards.wins.add(w); }
             wm.layout(w);
-            frame.set(w.frame);
             st.set(wm.insets(w), true);
-            int b = w.on != null || w.frame.top > 0 ? 0 : barHeight();
-            ci.set(0, wm.barHidden ? 0 : b, 0, 0);
-            si.set(0, b, 0, 0);
             return WindowManagerGlobal.ADD_FLAG_APP_VISIBLE | (wm.fingers ? WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE : 0);
         }
-        public int addToDisplay(IWindow c, int seq, WindowManager.LayoutParams a, int vis, int disp, Rect f, Rect ci, Rect si, DisplayCutout.ParcelableWrapper cut, InputChannel ch, InsetsState st, InsetsSourceControl[] ctl) { return addToDisplayAsUser(c, seq, a, vis, disp, 0, f, ci, si, cut, ch, st, ctl); }
+        @Override public int addToDisplay(IWindow c, WindowManager.LayoutParams a, int vis, int disp, InsetsVisibilities reqVis, InputChannel ch, InsetsState st, InsetsSourceControl[] ctl) { return addToDisplayAsUser(c, a, vis, disp, 0, reqVis, ch, st, ctl); }
         public void remove(IWindow c) {
             Win w = wm.of(c);
             if (w == null) return;
@@ -662,7 +659,7 @@ public abstract class Wm extends IWindowManager.Stub {
             wm.restack();
             wm.refocus();
         }
-        public int relayout(IWindow c, int seq, WindowManager.LayoutParams a, int rw, int rh, int vis, int flags, long fn, Rect frame, Rect ci, Rect vi, Rect si, Rect back, DisplayCutout.ParcelableWrapper cut, MergedConfiguration mc, SurfaceControl out, InsetsState st, InsetsSourceControl[] ctl, Point size, SurfaceControl blast) {
+        @Override public int relayout(IWindow c, WindowManager.LayoutParams a, int rw, int rh, int vis, int flags, long fn, android.window.ClientWindowFrames frames, MergedConfiguration mc, SurfaceControl out, InsetsState st, InsetsSourceControl[] ctl, Point size) {
             Win w = wm.of(c);
             if (w == null) return 0;
             // (the display that it lay on has gone before it)
@@ -673,7 +670,7 @@ public abstract class Wm extends IWindowManager.Stub {
             w.vis = vis;
             if (w.a.type < 1000 && w.on == null) {
                 int v = w.a.systemUiVisibility | w.a.subtreeSystemUiVisibility;
-                boolean hide = (w.a.flags & WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0 || (v & View.SYSTEM_UI_FLAG_FULLSCREEN) != 0 || w.wants != null && !w.wants.getSourceOrDefaultVisibility(InsetsState.ITYPE_STATUS_BAR);
+                boolean hide = (w.a.flags & WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0 || (v & View.SYSTEM_UI_FLAG_FULLSCREEN) != 0 || w.wants != null && !w.wants.getVisibility(InsetsState.ITYPE_STATUS_BAR);
                 if (vis == View.VISIBLE && w.a.width == -1 && w.a.height == -1) wm.hideBar(hide);
             }
             wm.layout(w);
@@ -692,9 +689,9 @@ public abstract class Wm extends IWindowManager.Stub {
             }
             wm.place(w);
             if (vis == View.VISIBLE && !w.drawn && w.splash == null && w.a.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) Splash.begin(w);
-            frame.set(w.frame);
-            ci.setEmpty(); vi.setEmpty(); si.setEmpty();
-            back.set(w.frame);
+            frames.frame.set(w.frame);
+            frames.displayFrame.set(w.frame);
+            frames.backdropFrame.set(w.frame);
             size.set(w.frame.width(), w.frame.height());
             st.set(wm.insets(w), true);
             // one that lies below hears about the way the device is held when it is in front again
@@ -705,8 +702,8 @@ public abstract class Wm extends IWindowManager.Stub {
             if (w == wm.focus) wm.appearance(w);
             return res;
         }
-        public void finishDrawing(IWindow c, SurfaceControl.Transaction t) { Win w = wm.of(c); if (w == null || w.on != null) return; if (Atm.get().front(owner(w))) Sys.host("seen"); Atm.get().drawn(owner(w)); if (!w.drawn) { w.drawn = true; if (w.splash != null) w.splash.end(); Sys.host("drawn " + w.a.getTitle()); } }
-        public void insetsModified(IWindow c, InsetsState s) { Win w = wm.of(c); if (w == null) return; w.wants = new InsetsState(s, true); if (w == wm.holder) wm.hideBar(!s.getSourceOrDefaultVisibility(InsetsState.ITYPE_STATUS_BAR)); }
+        @Override public void finishDrawing(IWindow c, SurfaceControl.Transaction t) { Win w = wm.of(c); if (w == null || w.on != null) return; if (Atm.get().front(owner(w))) Sys.host("seen"); Atm.get().drawn(owner(w)); if (!w.drawn) { w.drawn = true; if (w.splash != null) w.splash.end(); Sys.host("drawn " + w.a.getTitle()); } }
+        @Override public void updateRequestedVisibilities(IWindow c, InsetsVisibilities v) { Win w = wm.of(c); if (w == null) return; w.wants = v != null ? new InsetsVisibilities(v) : null; if (w == wm.holder && v != null) wm.hideBar(!v.getVisibility(InsetsState.ITYPE_STATUS_BAR)); }
         public void getDisplayFrame(IWindow c, Rect r) { r.set(wm.screen(wm.of(c))); }
         public boolean getInTouchMode() { return wm.fingers; }
         public void setInTouchMode(boolean on) { wm.fingers = on; }

@@ -94,19 +94,19 @@ pub fn register(n: &mut Nats) {
         Ok(0)
     });
 
+    for cls in ["Llibcore/io/Memory;", "Lcom/android/i18n/timezone/internal/Memory;"] {
+        n.class(cls);
+        n.n("peekByte", |_, a| Ok(unsafe { *g(a.j(0), 1) } as i8 as i32 as u32 as u64));
+        n.n("peekShortNative", |_, a| Ok(unsafe { (g(a.j(0), 2) as *const i16).read_unaligned() } as i32 as u32 as u64));
+        n.n("peekIntNative", |_, a| Ok(unsafe { (g(a.j(0), 4) as *const u32).read_unaligned() } as u64));
+        n.n("peekLongNative", |_, a| Ok(unsafe { (g(a.j(0), 8) as *const u64).read_unaligned() }));
+        n.n("peekByteArray", |vm, a| { unsafe { std::ptr::copy(g(a.j(0), a.i(4) as usize), arr(vm, a.r(2), a.i(3) as i64), a.i(4) as usize) } Ok(0) });
+    }
     n.class("Llibcore/io/Memory;");
-    n.n("peekByte", |_, a| Ok(unsafe { *g(a.j(0), 1) } as i8 as i32 as u32 as u64));
-    n.n("peekShortNative", |_, a| Ok(unsafe { (g(a.j(0), 2) as *const i16).read_unaligned() } as i32 as u32 as u64));
-    n.n("peekIntNative", |_, a| Ok(unsafe { (g(a.j(0), 4) as *const u32).read_unaligned() } as u64));
-    n.n("peekLongNative", |_, a| Ok(unsafe { (g(a.j(0), 8) as *const u64).read_unaligned() }));
     n.n("pokeByte", |_, a| { unsafe { *p(a.j(0)) = a.u(2) as u8 } Ok(0) });
     n.n("pokeShortNative", |_, a| { unsafe { (p(a.j(0)) as *mut u16).write_unaligned(a.u(2) as u16) } Ok(0) });
     n.n("pokeIntNative", |_, a| { unsafe { (p(a.j(0)) as *mut u32).write_unaligned(a.u(2)) } Ok(0) });
     n.n("pokeLongNative", |_, a| { unsafe { (p(a.j(0)) as *mut u64).write_unaligned(a.j(2) as u64) } Ok(0) });
-    n.n("peekByteArray", |vm, a| { unsafe { std::ptr::copy(g(a.j(0), a.i(4) as usize), arr(vm, a.r(2), a.i(3) as i64), a.i(4) as usize) } Ok(0) });
-    n.class("Lcom/android/i18n/timezone/internal/Memory;");
-    n.n("peekByteArray", |vm, a| { unsafe { std::ptr::copy(g(a.j(0), a.i(4) as usize), arr(vm, a.r(2), a.i(3) as i64), a.i(4) as usize) } Ok(0) });
-    n.class("Llibcore/io/Memory;");
     n.n("pokeByteArray", |vm, a| { unsafe { std::ptr::copy(arr(vm, a.r(2), a.i(3) as i64), p(a.j(0)), a.i(4) as usize) } Ok(0) });
     n.n("peekCharArray", peek_arr!(0, 2)); n.n("peekShortArray", peek_arr!(0, 2));
     n.n("peekIntArray", peek_arr!(0, 4)); n.n("peekFloatArray", peek_arr!(0, 4));

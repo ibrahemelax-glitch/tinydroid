@@ -232,19 +232,14 @@ pub fn register(n: &mut Nats) {
     // mPtr is a channel number shared by both ends of the pair
     n.n("nativeOpenInputChannelPair", |vm, _| {
         vm.ext.fw.chans.push(0);
-        let id = vm.ext.fw.chans.len() as u64;
-        let c = vm.boot("Landroid/view/InputChannel;");
-        let (a, b) = (vm.heap.new_obj(c), vm.heap.new_obj(c));
-        vm.set_field(a, "mPtr", id);
-        vm.set_field(b, "mPtr", id);
-        let ac = vm.array_of(c);
-        Ok(vm.arr_refs(ac, &[a, b]) as u64)
+        let id = vm.ext.fw.chans.len() as i64;
+        Ok(vm.arr_longs(&[id, id]) as u64)
     });
     n.n("nativeGetFinalizer", |_, _| Ok(0));
     n.n("nativeDispose", |_, _| Ok(0));
     n.n("nativeRelease", |_, _| Ok(0));
     n.n("nativeTransferTo", |vm, a| { let v = vm.get_field(a.r(0), "mPtr"); vm.set_field(a.r(1), "mPtr", v); vm.set_field(a.r(0), "mPtr", 0); Ok(0) });
-    n.n("nativeDup", |vm, a| { let v = vm.get_field(a.r(0), "mPtr"); vm.set_field(a.r(1), "mPtr", v); Ok(0) });
+    n.n("nativeDup", |_, a| Ok(a.j(1) as u64));
     n.n("nativeReadFromParcel", |_, _| Ok(0));
     n.n("nativeWriteToParcel", |_, _| Ok(0));
     n.n("nativeGetName", |vm, _| Ok(vm.str_new("channel") as u64));
