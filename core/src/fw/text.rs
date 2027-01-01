@@ -336,6 +336,7 @@ pub fn register(n: &mut Nats) {
     });
     n.n("nativeRegisterGenericFamily", |_, _| Ok(0));
     n.n("nativeSetDefault", |vm, a| { vm.ext.fw.face = Some(face(a.j(0))); Ok(0) });
+    n.n("nativeWarmUpCache", |_, _| Ok(0));
 
     fn fams(h: i64) -> &'static mut Vec<Rc<Font>> { unsafe { &mut *(h as usize as *mut Vec<Rc<Font>>) } }
     /// Builder of an old style family: its fonts, and axes for the next one.
@@ -370,6 +371,9 @@ pub fn register(n: &mut Nats) {
         match font(vm, d, a.i(6).max(0) as usize, &s, Some(a.i(4) as u16), Some(a.z(5))) { Some(f) => { let mut f = varied(vm, f, &ax); if let Some(g) = Rc::get_mut(&mut f) { g.weight = a.i(4) as u16; } Ok(crate::handle(f)) } None => crate::natives::lang::err("Ljava/lang/IllegalArgumentException;", "Failed to create internal object. maybe invalid font data.") }
     });
     n.n("nGetReleaseNativeFont", |_, _| Ok(crate::finalizer::<Rc<Font>>()));
+    n.class("Landroid/graphics/fonts/Font;");
+    n.n("nGetReleaseNativeFont", |_, _| Ok(crate::finalizer::<Rc<Font>>()));
+    n.n("nGetPackedStyle", |_, a| { let f = unsafe { &*(a.j(0) as usize as *const Rc<Font>) }; Ok((f.weight as u64 & 0xffff) | ((f.italic as u64) << 16)) });
     n.class("Landroid/graphics/fonts/FontFamily$Builder;");
     n.n("nInitBuilder", |_, _| Ok(crate::handle(Vec::<Rc<Font>>::new())));
     n.n("nAddFont", |_, a| { fams(a.j(0)).push(unsafe { &*(a.j(2) as usize as *const Rc<Font>) }.clone()); Ok(0) });
