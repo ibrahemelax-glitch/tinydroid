@@ -127,8 +127,13 @@ jobs:
         if: steps.boot.outputs.ok == 'true'
         run: |
           set +e
-          P=quick T=240 LOGTO="$OUT/suite-full.log" timeout 360 bash tests/suite.sh > "$OUT/suite-results.txt" 2>&1
+          mkdir -p "$OUT/suite-tmp"
+          TMPDIR="$OUT/suite-tmp" P=quick T=240 LOGTO="$OUT/suite-full.log" timeout 360 bash tests/suite.sh > "$OUT/suite-results.txt" 2>&1
           rc=$?
+          if [ ! -f "$OUT/suite-full.log" ]; then
+            f=$(find "$OUT/suite-tmp" -maxdepth 2 -name log | head -n 1)
+            [ -n "$f" ] && cp "$f" "$OUT/suite-full.log"
+          fi
           echo "SUITE_EXIT=$rc" >> "$OUT/suite-results.txt"
           cat "$OUT/suite-results.txt"
           if [ "$rc" -ne 0 ]; then echo "tests/suite.sh ($rc)" >> "$FAILS"; fi
@@ -137,11 +142,21 @@ jobs:
         if: steps.boot.outputs.ok == 'true'
         run: |
           set +e
-          LIMIT=15 BOOT=3 timeout 360 bash tests/adb.sh target/quick/tinydroid image > "$OUT/adb-results.txt" 2>&1
+          mkdir -p "$OUT/adb-tmp"
+          TMPDIR="$OUT/adb-tmp" LIMIT=15 BOOT=3 timeout 360 bash tests/adb.sh target/quick/tinydroid image > "$OUT/adb-results.txt" 2>&1
           rc=$?
-          [ -f /tmp/adb.log ] && cp /tmp/adb.log "$OUT/adb-full.log"
+          if [ -f /tmp/adb.log ]; then
+            cp /tmp/adb.log "$OUT/adb-full.log"
+          else
+            f=$(find "$OUT/adb-tmp" -maxdepth 2 -name log | head -n 1)
+            [ -n "$f" ] && cp "$f" "$OUT/adb-full.log"
+          fi
           echo "ADB_EXIT=$rc" >> "$OUT/adb-results.txt"
           cat "$OUT/adb-results.txt"
+          if [ "$rc" -ne 0 ] && [ -f "$OUT/adb-full.log" ]; then
+            echo "=== ADB DEVICE LOG TAIL ==="
+            tail -n 60 "$OUT/adb-full.log"
+          fi
           if [ "$rc" -ne 0 ]; then echo "tests/adb.sh ($rc)" >> "$FAILS"; fi
 
       - name: Save Cargo quick build cache

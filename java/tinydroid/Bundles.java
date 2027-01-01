@@ -259,7 +259,7 @@ public final class Bundles {
         File dir = new File(IN, ".parts" + System.currentTimeMillis());
         try {
             File app = take(archive, dir);
-            String pkg = new PackageParser().parsePackage(app, 0).packageName;
+            String pkg = Pm.parse(app, 0).packageName;
             Apps.App a = Apps.find(pkg);
             if (!fits(app.getPath())) throw new Fault("This app only has code for other processors, not for arm64-v8a.");
             if (a != null && Apps.other(app.getPath(), a)) throw new Fault("Its signature doesn't match the {0} that is already installed.", a.label);

@@ -111,7 +111,7 @@ public abstract class Installer extends IPackageInstaller.Stub {
         try {
             if (s.p.mode == PackageInstaller.SessionParams.MODE_INHERIT_EXISTING) inherit(s.dir, s.p.appPackageName);
             f = Bundles.order(s.dir);
-            p = new PackageParser().parsePackage(f, 0);
+            p = Pm.parse(f, 0);
         } catch (IOException e) { boolean some = String.valueOf(e.getMessage()).contains("MISSING_SPLIT"); fail(s, some ? PackageInstaller.STATUS_FAILURE_INCOMPATIBLE : PackageInstaller.STATUS_FAILURE_INVALID, some ? -28 : -2, e.getMessage()); return; }
         catch (PackageParser.PackageParserException e) { fail(s, PackageInstaller.STATUS_FAILURE_INVALID, e.error, "INSTALL_PARSE_FAILED: " + e.getMessage()); return; }
         s.pkg = p.packageName; s.apk = f;

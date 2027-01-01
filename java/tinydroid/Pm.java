@@ -53,28 +53,7 @@ public abstract class Pm extends IPackageManager.Stub {
             public String[] getOverlayPaths(String t, String p) { return null; }
             public String[] getOverlayApks(String t) { return null; }
         });
-        PackageParser.Package p;
-        // API 32 PackageParser.parseBaseApkCommon queries ActivityThread.currentApplication().getSystemService(PermissionManager.class).getSplitPermissions(),
-        // which runs before Boot.attach(0) creates the real ActivityThread and Application.
-        if (android.app.ActivityThread.currentApplication() == null) {
-            Class<?> at = android.app.ActivityThread.class;
-            java.lang.reflect.Field cur = at.getDeclaredField("sCurrentActivityThread"), init = at.getDeclaredField("mInitialApplication");
-            cur.setAccessible(true); init.setAccessible(true);
-            Object wasT = cur.get(null), wasA = wasT == null ? null : init.get(wasT);
-            try {
-                java.lang.reflect.Constructor<?> c = at.getDeclaredConstructor(); c.setAccessible(true);
-                android.app.ActivityThread t = wasT != null ? (android.app.ActivityThread) wasT : (android.app.ActivityThread) c.newInstance();
-                cur.set(null, t);
-                android.app.Application tmp = new android.app.Application();
-                java.lang.reflect.Method am = android.app.Application.class.getDeclaredMethod("attach", android.content.Context.class);
-                am.setAccessible(true); am.invoke(tmp, t.getSystemContext());
-                init.set(t, tmp);
-                p = pp.parsePackage(new File(path), 0);
-            } finally {
-                if (wasT != null) init.set(wasT, wasA);
-                cur.set(null, wasT);
-            }
-        } else p = pp.parsePackage(new File(path), 0);
+        PackageParser.Package p = parse(pp, new File(path), 0);
         sign(p, path);
         ApplicationInfo a = p.applicationInfo;
         String data = "/data/user/0/" + p.packageName, libs = "/data/app-lib/" + p.packageName;
@@ -164,12 +143,38 @@ public abstract class Pm extends IPackageManager.Stub {
         a.primaryCpuAbi = "arm64-v8a"; a.seInfo = "default"; a.storageUuid = STORAGE;
         a.initForUser(0);
     }
+    static PackageParser.Package parse(File f, int flags) throws PackageParser.PackageParserException { return parse(new PackageParser(), f, flags); }
+    // API 32 PackageParser.parseBaseApkCommon queries ActivityThread.currentApplication().getSystemService(PermissionManager.class).getSplitPermissions(),
+    // which may run before Boot.attach(0) creates the real ActivityThread and Application.
+    static PackageParser.Package parse(PackageParser pp, File f, int flags) throws PackageParser.PackageParserException {
+        if (android.app.ActivityThread.currentApplication() != null) return pp.parsePackage(f, flags);
+        try {
+            Class<?> at = android.app.ActivityThread.class;
+            java.lang.reflect.Field cur = at.getDeclaredField("sCurrentActivityThread"), init = at.getDeclaredField("mInitialApplication");
+            cur.setAccessible(true); init.setAccessible(true);
+            Object wasT = cur.get(null), wasA = wasT == null ? null : init.get(wasT);
+            try {
+                java.lang.reflect.Constructor<?> c = at.getDeclaredConstructor(); c.setAccessible(true);
+                android.app.ActivityThread t = wasT != null ? (android.app.ActivityThread) wasT : (android.app.ActivityThread) c.newInstance();
+                cur.set(null, t);
+                android.app.Application tmp = new android.app.Application();
+                java.lang.reflect.Method am = android.app.Application.class.getDeclaredMethod("attach", android.content.Context.class);
+                am.setAccessible(true); am.invoke(tmp, t.getSystemContext());
+                init.set(t, tmp);
+                return pp.parsePackage(f, flags);
+            } finally {
+                if (wasT != null) init.set(wasT, wasA);
+                cur.set(null, wasT);
+            }
+        } catch (PackageParser.PackageParserException e) { throw e; }
+        catch (Exception e) { throw new PackageParser.PackageParserException(PackageManager.INSTALL_PARSE_FAILED_UNEXPECTED_EXCEPTION, e.toString(), e); }
+    }
     PackageParser.Package pkg(String n) {
         PackageParser.Package p = pkgs.get(n);
-        if (p == null && n != null && !"android".equals(n) && sees()) { Apps.App a = Apps.find(n); if (a != null) try { p = new PackageParser().parsePackage(new File(a.file), 0); sign(p, a.file); p.applicationInfo.flags |= ApplicationInfo.FLAG_INSTALLED | (a.system ? ApplicationInfo.FLAG_SYSTEM : 0); if (p.applicationInfo.processName == null) p.applicationInfo.processName = n; p.applicationInfo.uid = UID + 1; p.applicationInfo.splitSourceDirs = p.applicationInfo.splitPublicSourceDirs = p.splitCodePaths; place(p.applicationInfo, p.baseCodePath); pkgs.put(n, p); } catch (Exception e) { return null; } }
+        if (p == null && n != null && !"android".equals(n) && sees()) { Apps.App a = Apps.find(n); if (a != null) try { p = parse(new File(a.file), 0); sign(p, a.file); p.applicationInfo.flags |= ApplicationInfo.FLAG_INSTALLED | (a.system ? ApplicationInfo.FLAG_SYSTEM : 0); if (p.applicationInfo.processName == null) p.applicationInfo.processName = n; p.applicationInfo.uid = UID + 1; p.applicationInfo.splitSourceDirs = p.applicationInfo.splitPublicSourceDirs = p.splitCodePaths; place(p.applicationInfo, p.baseCodePath); pkgs.put(n, p); } catch (Exception e) { return null; } }
         if (p == null && "android".equals(n)) {
             try {
-                p = new PackageParser().parsePackage(new File("/system/framework/framework-res.apk"), 0);
+                p = parse(new File("/system/framework/framework-res.apk"), 0);
                 p.applicationInfo.uid = 1000;
                 p.mSigningDetails = new PackageParser.SigningDetails(new Signature[] { new Signature(android.util.Base64.decode(PLATFORM, 0)) }, 3, null, null);
                 p.applicationInfo.flags |= ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED;

@@ -253,7 +253,7 @@ final class Adb {
         if (c == null && n.contains("/")) return fail("Error: Bad component name: " + n);
         PackageParser.Instrumentation t = null;
         Apps.App in = Apps.find(c == null ? n : c.getPackageName());
-        if (in != null) for (PackageParser.Instrumentation x : new PackageParser().parsePackage(new File(in.file), 0).instrumentation) if (c == null ? t == null : x.info.name.equals(c.getClassName())) t = x;
+        if (in != null) for (PackageParser.Instrumentation x : Pm.parse(new File(in.file), 0).instrumentation) if (c == null ? t == null : x.info.name.equals(c.getClassName())) t = x;
         if (t == null && c == null) return fail("Error: No instrumentation found for: " + n);
         if (c == null) c = new ComponentName(in.pkg, t.info.name);
         Apps.App on = t == null ? null : Apps.find(t.info.targetPackage);
@@ -282,7 +282,7 @@ final class Adb {
     /** Does an app have this activity? Its manifest knows. */
     private static boolean has(Apps.App p, String cls) {
         if (p.main.equals(cls)) return true;
-        try { for (PackageParser.Activity x : new PackageParser().parsePackage(new File(p.file), 0).activities) if (x.info.name.equals(cls)) return true; } catch (Exception t) { }
+        try { for (PackageParser.Activity x : Pm.parse(new File(p.file), 0).activities) if (x.info.name.equals(cls)) return true; } catch (Exception t) { }
         return false;
     }
     private int start(Intent i) {
@@ -397,7 +397,7 @@ final class Adb {
                 Apps.App x = find(p);
                 if (x == null) return none(p);
                 String q = r.get(1);
-                PackageParser.Package k = new PackageParser().parsePackage(new File(x.file), 0);
+                PackageParser.Package k = Pm.parse(new File(x.file), 0);
                 if (!k.requestedPermissions.contains(q)) return fail("\nException occurred while executing '" + c + "':\njava.lang.SecurityException: Package " + p + " has not requested permission " + q) + 254;
                 Pm.grants(p, g -> {
                     if (c.equals("grant")) g.add(q); else g.remove(q);
@@ -430,7 +430,7 @@ final class Adb {
             case "features": for (String s : Pm.FEATURES) o.append("feature:").append(s).append('\n'); return 0;
             case "users": o.append("Users:\n\tUserInfo{0:Owner:c13} running\n"); return 0;
             case "libraries": o.append("library:android.test.base\nlibrary:android.test.mock\nlibrary:android.test.runner\nlibrary:org.apache.http.legacy\n"); return 0;
-            case "instrumentation": for (Apps.App a : known()) try { for (PackageParser.Instrumentation x : new PackageParser().parsePackage(new File(a.file), 0).instrumentation) if (filter.isEmpty() || filter.equals(x.info.targetPackage)) o.append("instrumentation:").append(a.pkg).append('/').append(x.info.name).append(" (target=").append(x.info.targetPackage).append(")\n"); } catch (Exception e) { } return 0;
+            case "instrumentation": for (Apps.App a : known()) try { for (PackageParser.Instrumentation x : Pm.parse(new File(a.file), 0).instrumentation) if (filter.isEmpty() || filter.equals(x.info.targetPackage)) o.append("instrumentation:").append(a.pkg).append('/').append(x.info.name).append(" (target=").append(x.info.targetPackage).append(")\n"); } catch (Exception e) { } return 0;
             case "permission-groups": case "permissions": return 0;
             default: return fail("Error: unknown list type '" + what + "'") - 2;
         }
@@ -441,7 +441,7 @@ final class Adb {
         PackageParser.Package p = null;
         // a folder has the parts of one app
         try { if (into != null) { File d = new File(tmp); if (!d.isDirectory()) { d = new File(tmp + "d"); d.mkdirs(); new File(tmp).renameTo(new File(d, "0.apk")); } in = tmp = d.getPath(); Installer.inherit(d, into); }
-            if (new File(tmp).isDirectory()) tmp = Bundles.order(new File(tmp)).getPath(); else if (PackageParser.parseApkLite(new File(tmp), 0).isSplitRequired) w = "INSTALL_FAILED_MISSING_SPLIT: Missing split for the app"; if (w == null) p = new PackageParser().parsePackage(new File(tmp), 0); }
+            if (new File(tmp).isDirectory()) tmp = Bundles.order(new File(tmp)).getPath(); else if (PackageParser.parseApkLite(new File(tmp), 0).isSplitRequired) w = "INSTALL_FAILED_MISSING_SPLIT: Missing split for the app"; if (w == null) p = Pm.parse(new File(tmp), 0); }
         catch (java.io.IOException x) { w = x.getMessage(); }
         catch (PackageParser.PackageParserException x) { w = PackageManager.installStatusToString(x.error, String.valueOf(x.getMessage()).replace(tmp, "base.apk")); }
         if (p != null) {
@@ -560,7 +560,7 @@ final class Adb {
                 for (Apps.App x : l) {
                     o.append("  Package [").append(x.pkg).append("] (").append(Integer.toHexString(x.pkg.hashCode())).append("):\n    userId=").append(Pm.UID).append("\n    codePath=").append(x.file).append("\n    resourcePath=").append(x.file).append("\n    legacyNativeLibraryDir=/data/app-lib/").append(x.pkg).append("\n    primaryCpuAbi=arm64-v8a\n    versionCode=").append(x.code).append(" targetSdk=").append(x.target).append("\n    versionName=").append(x.version).append("\n    dataDir=/data/user/0/").append(x.pkg).append("\n    firstInstallTime=").append(df.format(new Date(x.time))).append("\n    lastUpdateTime=").append(df.format(new Date(x.time))).append("\n    pkgFlags=[ ").append(x.system ? "SYSTEM " : "").append("HAS_CODE ]\n");
                     if (l.size() > 1) continue;
-                    PackageParser.Package q = new PackageParser().parsePackage(new File(x.file), 0);
+                    PackageParser.Package q = Pm.parse(new File(x.file), 0);
                     Set<String> g = Pm.grants(x.pkg);
                     o.append("    requested permissions:\n");
                     for (String s : q.requestedPermissions) o.append("      ").append(s).append('\n');

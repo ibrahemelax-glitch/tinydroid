@@ -74,7 +74,7 @@ public final class Misc {
                 kc.setAccessible(true);
                 KeyCharacterMap m = kc.newInstance((long) (id + 2));
                 boolean kb = id == -1;
-                InputDevice d = (InputDevice) c.newInstance(id, 1, 0, kb ? "Virtual" : "Touch", 0, 0, kb ? "kbd" : "touch", false, kb ? InputDevice.SOURCE_KEYBOARD : InputDevice.SOURCE_TOUCHSCREEN, kb ? 2 : 0, m, false, false, false);
+                InputDevice d = (InputDevice) c.newInstance(id, 1, 0, kb ? "Virtual" : "Touch", 0, 0, kb ? "kbd" : "touch", false, kb ? InputDevice.SOURCE_KEYBOARD : InputDevice.SOURCE_TOUCHSCREEN, kb ? 2 : 0, m, false, false, false, false, false);
                 return d;
             } catch (Exception e) { android.util.Log.w("tinydroid", "input device", e); return null; }
         }

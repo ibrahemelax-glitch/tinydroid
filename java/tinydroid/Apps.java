@@ -115,7 +115,7 @@ public final class Apps {
             File f = new File(DIR, key(a.file) + ".act");
             android.os.Parcel p = android.os.Parcel.obtain();
             try {
-                if (!f.exists()) doors(a.file, new PackageParser().parsePackage(new File(a.file), 0));
+                if (!f.exists()) doors(a.file, Pm.parse(new File(a.file), 0));
                 byte[] b = java.nio.file.Files.readAllBytes(f.toPath());
                 p.unmarshall(b, 0, b.length); p.setDataPosition(0);
                 for (int n = p.readInt(); n > 0; n--) {
@@ -164,7 +164,7 @@ public final class Apps {
         File f = new File(file);
         if (!file.startsWith("/data/app/") || load(f) != null || lent(f)) return null;
         String pkg;
-        try { pkg = new PackageParser().parsePackage(f, 0).packageName; } catch (PackageParser.PackageParserException e) { return null; }
+        try { pkg = Pm.parse(f, 0).packageName; } catch (PackageParser.PackageParserException e) { return null; }
         String why = Bundles.fits(file) ? null : tr("This app only has code for other processors, not for arm64-v8a.");
         for (App a : list()) if (why == null && a.pkg.equals(pkg) && !a.file.equals(file)) {
             if (other(file, a)) { why = tr("Its signature doesn't match the {0} that is already installed.", a.label); break; }
@@ -227,7 +227,7 @@ public final class Apps {
             String why = arrive(file);
             if (why != null) { Sys.host("toast 6000 " + why); return null; }
             File f = new File(file);
-            PackageParser.Package p = new PackageParser().parsePackage(f, 0);
+            PackageParser.Package p = Pm.parse(f, 0);
             App a = new App();
             a.file = file; a.main = ""; a.size = Bundles.size(file);
             // (before its name: should that be another language by then, the app is asked once more)
