@@ -1,0 +1,152 @@
+name: api32-phase3
+on:
+  workflow_dispatch:
+  push:
+    branches: [api32]
+    paths:
+      - 'java/**'
+      - 'apps/home/**'
+      - 'core/**'
+      - 'host/**'
+      - 'tests/**'
+      - 'tools/**'
+      - '.github/workflows/api32-phase3.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api32-phase3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe-sigs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install tools
+        run: |
+          set -euo pipefail
+          echo "TOOLS=$HOME/tinydroid-tools" >> "$GITHUB_ENV"
+          echo "OUT=$RUNNER_TEMP/phase3-sigs" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/phase3-sigs"
+          APT="sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20"
+          $APT update -q
+          $APT install -yq openjdk-17-jdk-headless python3 unzip curl e2fsprogs zip ca-certificates
+
+      - name: Cache API 32 image and SDK tools
+        id: android
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            image
+            ~/tinydroid-tools
+          key: api32-p2-${{ hashFiles('tools/mkimage.py', 'tools/dev/sysroot.py', 'tools/dev/setup.sh', 'tools/start.used') }}
+          restore-keys: api32-p2-
+
+      - name: Build API 32 image (if cache miss)
+        if: steps.android.outputs.cache-hit != 'true'
+        run: bash tools/dev/setup.sh -y
+
+      - name: Probe API 32 fwstubs.jar & DEX signatures
+        run: |
+          set -euo pipefail
+          CP="$TOOLS/fwstubs.jar:$TOOLS/android-12L/android.jar"
+          python3 - "$TOOLS/fwstubs.jar" "$OUT" <<'PY'
+          import glob, os, re, struct, subprocess, sys, zipfile
+
+          jar, out = sys.argv[1], sys.argv[2]
+          z = zipfile.ZipFile(jar)
+          names = sorted(n[:-6].replace("/", ".") for n in z.namelist() if n.endswith(".class"))
+
+          # 1. List classes of interest
+          kw = re.compile(r"keystore2|keymint|security\.KeyStore|security\.keystore|Vibrator|IVibrator|ClientWindowFrames|SyncNotedAppOp|TetheringInterface|AndroidFuture|StorageVolume|SharedLibraryInfo|InputBindResult|InsetsSourceControl", re.I)
+          cls_list = [n for n in names if kw.search(n)]
+          open(os.path.join(out, "matching-classes.txt"), "w").write("\n".join(cls_list) + "\n")
+
+          # 2. javap -p for exact targets
+          def jp(title, targets):
+              present = [t for t in targets if t in names]
+              missing = [t for t in targets if t not in names]
+              buf = [f"=== {title} (present={len(present)}, missing={missing}) ==="]
+              if present:
+                  r = subprocess.run(["javap", "-p", "-cp", jar + ":" + os.environ["TOOLS"] + "/android-12L/android.jar"] + present,
+                                     capture_output=True, text=True)
+                  buf.append(r.stdout)
+                  if r.stderr: buf.append("STDERR: " + r.stderr)
+              return "\n".join(buf) + "\n"
+
+          ks_classes = [n for n in names if n.startswith(("android.system.keystore2.", "android.hardware.security.keymint.", "android.hardware.security.secureclock.", "android.security.KeyStore2", "android.security.KeyStoreSecurityLevel", "android.security.KeyStoreOperation", "android.security.keystore2."))]
+          # Exclude noisy $Default/$Stub$Proxy
+          ks_main = [n for n in ks_classes if not n.endswith(("$Default", "$Stub$Proxy")) and "Parcelable" not in n]
+          open(os.path.join(out, "keystore2-sigs.txt"), "w").write(jp("keystore2+keymint", ks_main))
+
+          misc_targets = [
+              "android.view.InsetsSourceControl",
+              "android.view.IWindow",
+              "android.view.DragEvent",
+              "android.view.InputChannel",
+              "android.view.ViewRootImpl",
+              "android.window.ClientWindowFrames",
+              "android.app.IApplicationThread",
+              "android.app.servertransaction.LaunchActivityItem",
+              "android.app.job.JobParameters",
+              "com.android.internal.view.IInputMethodClient",
+              "com.android.internal.view.InputBindResult",
+              "android.os.storage.StorageVolume",
+              "com.android.internal.app.IAppOpsService",
+              "android.app.SyncNotedAppOp",
+              "com.android.internal.app.IAppOpsNotedCallback",
+              "com.android.internal.app.IAppOpsActiveCallback",
+              "android.content.pm.SharedLibraryInfo",
+              "android.net.TetherStatesParcel",
+              "android.net.TetheringInterface",
+              "android.content.pm.IShortcutService",
+              "com.android.internal.infra.AndroidFuture",
+              "android.os.IVibratorManagerService",
+              "android.os.IVibratorManagerService$Stub",
+              "android.os.IVibratorService",
+              "android.os.IVibratorService$Stub",
+              "android.os.VibratorManager",
+              "android.os.SystemVibratorManager",
+              "android.os.CombinedVibration",
+          ]
+          open(os.path.join(out, "misc-sigs.txt"), "w").write(jp("misc", misc_targets))
+
+          # 3. Also probe DEX strings for keystore2 service name, vibrator service name, security providers
+          def dex_strings(path):
+              b = open(path, "rb").read()
+              sz, off = struct.unpack_from("<II", b, 56)
+              res = []
+              for i in range(sz):
+                  so = struct.unpack_from("<I", b, off + i * 4)[0]
+                  p = so
+                  while b[p] & 0x80: p += 1
+                  p += 1
+                  end = b.index(0, p)
+                  res.append(b[p:end].decode("utf-8", "replace"))
+              return res
+
+          pat = re.compile(r"keystore2|IKeystoreService|AndroidKeyStore|vibrator_manager|IAppOpsService|security\.provider|BCWorkaround|KeyStore2|KeystoreResponse", re.I)
+          hits = {}
+          for dex in sorted(glob.glob("image/system/framework/classes*.dex")):
+              bn = os.path.basename(dex)
+              for s in dex_strings(dex):
+                  if pat.search(s) and len(s) < 160:
+                      hits.setdefault(s, set()).add(bn)
+          lines = [f"{s!r}: {sorted(hits[s])}" for s in sorted(hits) if not s.startswith("L")]
+          lines.append("--- class descriptors ---")
+          lines.extend(f"{s!r}: {sorted(hits[s])}" for s in sorted(hits) if s.startswith("L") and ("keystore" in s.lower() or "vibrator" in s.lower()))
+          open(os.path.join(out, "dex-strings.txt"), "w").write("\n".join(lines[:400]) + "\n")
+          print("DONE", len(cls_list), len(ks_main), len(misc_targets), len(lines))
+          PY
+
+      - name: Upload signature probe artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api32-phase3-sigs
+          path: ${{ runner.temp }}/phase3-sigs/*
+          retention-days: 7

@@ -1,17 +1,6 @@
 name: api32-phase2
 on:
   workflow_dispatch:
-  push:
-    branches: [api32]
-    paths:
-      - 'core/**'
-      - 'host/**'
-      - 'web/**'
-      - 'tools/**'
-      - 'tests/suite/jni/letters.c'
-      - '.cargo/config.toml'
-      - '.gitattributes'
-      - '.github/workflows/api32-phase2.yml'
 
 permissions:
   contents: read
