@@ -632,6 +632,8 @@ pub fn register(n: &mut Nats) {
     n.n("getRuntimeStatsInternal", |vm, _| Ok(vm.arr_strs(&["0"; 8].map(String::from)) as u64));
     n.class("Ldalvik/system/ZygoteHooks;");
     for s in ["startZygoteNoThreadCreation", "stopZygoteNoThreadCreation", "nativePreFork", "nativePostZygoteFork", "nativePostForkChild"] { n.n(s, |_, _| Ok(0)); }
+    n.class("Ldalvik/system/BaseDexClassLoader;");
+    n.n("computeClassLoaderContextsNative", |vm, _| Ok(vm.arr_strs(&[]) as u64));
 
     // ---- references ----
     n.class("Ljava/lang/ref/Reference;");
