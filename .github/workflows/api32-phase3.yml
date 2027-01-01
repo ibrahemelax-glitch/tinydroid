@@ -69,6 +69,13 @@ jobs:
           key: cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-
 
+      - name: Cache Cargo quick build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/quick
+          key: p3-target-${{ hashFiles('Cargo.lock', 'core/src/**/*.rs', 'host/src/**/*.rs') }}
+          restore-keys: p3-target-
+
       - name: Build Java service layer and home.apk (tools/dev/java.sh)
         id: java
         run: |

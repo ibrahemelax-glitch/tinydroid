@@ -445,6 +445,7 @@ pub fn register(n: &mut Nats) {
 
     n.n("nativeThemeCreate", |_, a| Ok(crate::handle(Theme::new(a.j(0) as usize))));
     n.n("nativeThemeDestroy", |_, a| { free::<Theme>(a.j(0)); Ok(0) });
+    n.n("nativeGetThemeFreeFunction", |_, _| Ok(crate::finalizer::<Theme>()));
     n.n("nativeThemeApplyStyle", |_, a| { let t = th(a.j(2)); t.am = a.j(0) as usize; t.apply(a.u(4), a.z(5)); Ok(0) });
     n.n("nativeThemeCopy", |_, a| { if a.j(2) != a.j(6) { th(a.j(2)).copy(th(a.j(6))); } Ok(0) });
     n.n("nativeThemeClear", |_, a| { th(a.j(0)).clear(); Ok(0) });

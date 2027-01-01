@@ -638,6 +638,7 @@ pub fn register(n: &mut Nats) {
     n.l("getReferent", |vm, a| Ok(vm.heap.r32(a.r(0), vm.heap.referent_off) as u64));
     n.l("get", |vm, a| Ok(vm.heap.r32(a.r(0), vm.heap.referent_off) as u64));
     n.n("clearReferent", |vm, a| { vm.heap.w32(a.r(0), vm.heap.referent_off, 0); Ok(0) });
+    n.n("refersTo0", |vm, a| Ok((vm.heap.r32(a.r(0), vm.heap.referent_off) == a.r(1)) as u64));
     n.class("Ljava/lang/ref/FinalizerReference;");
     n.n("getReferent", |vm, a| Ok(vm.heap.r32(a.r(0), vm.heap.referent_off) as u64));
     n.n("makeCircularListIfUnenqueued", |vm, a| {
