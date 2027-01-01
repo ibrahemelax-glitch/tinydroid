@@ -828,6 +828,14 @@ pub fn register(n: &mut Nats) {
         Ok(0)
     });
 
+    n.class("Landroid/graphics/BLASTBufferQueue;");
+    n.n("nativeCreateAndUpdate", |_, a| { let s = sf(a.j(1)).clone(); let (w, h) = (a.j(3) as i32, a.j(5) as i32); if w > 0 && h > 0 { let mut b = s.borrow_mut(); b.w = w; b.h = h; } Ok(crate::handle(s)) });
+    n.n("nativeCreate", |_, _| Ok(0));
+    n.n("nativeDestroy", |vm, a| { if a.j(0) != 0 { let_go(vm, a.j(0)); } Ok(0) });
+    n.n("nativeGetSurface", |vm, a| { let h = crate::handle(sf(a.j(0)).clone()); let c = vm.boot("Landroid/view/Surface;"); super::os::mk(vm, c, "(J)V", &[h as u32, (h >> 32) as u32]) });
+    n.n("nativeGetLastAcquiredFrameNum", |_, a| Ok(sf(a.j(0)).borrow().frames));
+    for s in ["nativeSetNextTransaction", "nativeUpdate", "nativeMergeWithNextTransaction", "nativeSetTransactionCompleteCallback"] { n.n(s, |_, _| Ok(0)); }
+
     n.class("Landroid/view/Surface;");
     n.n("nativeCreateFromSurfaceControl", |_, a| Ok(crate::handle(sf(a.j(0)).clone())));
     n.n("nativeGetFromSurfaceControl", |_, a| { let s = sf(a.j(2)); if a.j(0) != 0 && Rc::ptr_eq(sf(a.j(0)), s) { return Ok(a.j(0) as u64); } Ok(crate::handle(s.clone())) });

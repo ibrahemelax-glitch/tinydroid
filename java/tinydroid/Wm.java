@@ -639,7 +639,7 @@ public abstract class Wm extends IWindowManager.Stub {
             if (w.on == null) { wm.wins.add(w); wm.restack(); } else { w.rank = w.order; Boards.wins.add(w); }
             wm.layout(w);
             st.set(wm.insets(w), true);
-            return WindowManagerGlobal.ADD_FLAG_APP_VISIBLE | (wm.fingers ? WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE : 0);
+            return WindowManagerGlobal.ADD_FLAG_APP_VISIBLE | WindowManagerGlobal.ADD_FLAG_USE_BLAST | (wm.fingers ? WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE : 0);
         }
         @Override public int addToDisplay(IWindow c, WindowManager.LayoutParams a, int vis, int disp, InsetsVisibilities reqVis, InputChannel ch, InsetsState st, InsetsSourceControl[] ctl) { return addToDisplayAsUser(c, a, vis, disp, 0, reqVis, ch, st, ctl); }
         public void remove(IWindow c) {
