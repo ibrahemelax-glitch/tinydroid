@@ -240,6 +240,7 @@ pub fn register(n: &mut Nats) {
         let ac = vm.array_of(c);
         Ok(vm.arr_refs(ac, &[a, b]) as u64)
     });
+    n.n("nativeGetFinalizer", |_, _| Ok(0));
     n.n("nativeDispose", |_, _| Ok(0));
     n.n("nativeRelease", |_, _| Ok(0));
     n.n("nativeTransferTo", |vm, a| { let v = vm.get_field(a.r(0), "mPtr"); vm.set_field(a.r(1), "mPtr", v); vm.set_field(a.r(0), "mPtr", 0); Ok(0) });
