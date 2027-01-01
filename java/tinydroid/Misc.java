@@ -201,9 +201,9 @@ public final class Misc {
             // an input method that works on something for another field has to forget it
             if (a != null && half) { half = false; if (typing) Sys.host("typing 1"); }
             if (a != null) { ic = x; ei = a; field = x != null && a.inputType != 0 && (f & 2) != 0; shown &= x != null && a.inputType != 0; typing(); }
-            if (c != null && client != c.asBinder()) { client = c.asBinder(); try { c.setActive(true, false); } catch (RemoteException e) { } }
+            if (c != null && client != c.asBinder()) { client = c.asBinder(); try { c.setActive(true, false, false); } catch (RemoteException e) { } }
             if (a == null || a.inputType == 0) Sys.host("ime 0");
-            return new InputBindResult(InputBindResult.ResultCode.SUCCESS_WAITING_IME_SESSION, null, null, "tinydroid/.Ime", 1, null);
+            return new InputBindResult(InputBindResult.ResultCode.SUCCESS_WAITING_IME_SESSION, null, null, "tinydroid/.Ime", 1, false);
         }
         public boolean showSoftInput(IInputMethodClient c, IBinder w, int f, ResultReceiver r) { if (!away) Sys.host("ime 1"); shown = true; typing(); if (r != null) r.send(2, null); return true; }
         public boolean hideSoftInput(IInputMethodClient c, IBinder w, int f, ResultReceiver r) { Sys.host("ime 0"); shown = false; typing(); if (r != null) r.send(3, null); return true; }
@@ -224,7 +224,7 @@ public final class Misc {
         public StorageVolume[] getVolumeList(int uid, String pkg, int flags) {
             File f = new File("/storage/emulated/0");
             f.mkdirs();
-            return new StorageVolume[] { new StorageVolume("emulated;0", f, f, tr("Internal shared storage"), true, false, true, false, 0L, UserHandle.of(0), null, Environment.MEDIA_MOUNTED) };
+            return new StorageVolume[] { new StorageVolume("emulated;0", f, f, tr("Internal shared storage"), true, false, true, false, 0L, UserHandle.of(0), null, null, Environment.MEDIA_MOUNTED) };
         }
         public VolumeInfo[] getVolumes(int flags) {
             VolumeInfo v = new VolumeInfo(VolumeInfo.ID_EMULATED_INTERNAL + ";0", VolumeInfo.TYPE_EMULATED, null, null), p = new VolumeInfo(VolumeInfo.ID_PRIVATE_INTERNAL, VolumeInfo.TYPE_PRIVATE, null, null);

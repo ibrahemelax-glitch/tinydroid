@@ -54,7 +54,7 @@ public final class Media extends ContentProvider implements Index.Told {
         final boolean system, all, old, read, write;
         Who(String p, boolean s) {
             Pm m = Pm.get();
-            pkg = p; system = s; sdk = s || m.pkg(p) == null ? 30 : m.pkg(p).applicationInfo.targetSdkVersion;
+            pkg = p; system = s; sdk = s || m.pkg(p) == null ? 32 : m.pkg(p).applicationInfo.targetSdkVersion;
             all = s || Ops.get().mode(android.app.AppOpsManager.OP_MANAGE_EXTERNAL_STORAGE, p) == 0;
             old = !s && Ops.get().mode(android.app.AppOpsManager.OP_LEGACY_STORAGE, p) == 0;
             read = all || m.perm("android.permission.READ_EXTERNAL_STORAGE", p) == 0 || m.perm("android.permission.WRITE_EXTERNAL_STORAGE", p) == 0; write = all || old && m.perm("android.permission.WRITE_EXTERNAL_STORAGE", p) == 0;

@@ -2,6 +2,7 @@
 package tinydroid;
 
 import android.app.AppOpsManager;
+import android.app.SyncNotedAppOp;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageParser;
 import android.os.*;
@@ -82,27 +83,32 @@ public abstract class Ops extends IAppOpsService.Stub {
 
     public int checkPackage(int uid, String p) { return uid(p) == uid ? 0 : AppOpsManager.MODE_ERRORED; }
     public int checkOperation(int op, int uid, String p) { int m = uid(p) >= 0 && uid(p) != uid ? AppOpsManager.MODE_ERRORED : mode(op, p); return m == AppOpsManager.MODE_FOREGROUND ? 0 : m; }
-    public int checkOperationRaw(int op, int uid, String p) { return mode(op, p); }
+    public int checkOperationRaw(int op, int uid, String p, String f) { return mode(op, p); }
     public int checkAudioOperation(int op, int usage, int uid, String p) { return checkOperation(op, uid, p); }
-    public int noteOperation(int op, int uid, String p, String f, boolean async, String msg, boolean stack) {
+    public SyncNotedAppOp noteOperation(int op, int uid, String p, String f, boolean async, String msg, boolean stack) {
         int m = checkOperation(op, uid, p);
-        tell(IAppOpsNotedCallback.class, op, p, e -> ((IAppOpsNotedCallback) e).opNoted(op, uid, p, m));
-        return m;
+        tell(IAppOpsNotedCallback.class, op, p, e -> ((IAppOpsNotedCallback) e).opNoted(op, uid, p, f, 0, m));
+        return new SyncNotedAppOp(m, op, f, p);
     }
-    public int noteProxyOperation(int op, int uid, String p, String f, int proxy, String by, String byF, boolean async, String msg, boolean stack) { return /* the shell, which comes in the name of the app that runs */ uid < 10000 ? AppOpsManager.MODE_ALLOWED : checkOperation(op, uid, p); }
-    public int startOperation(IBinder t, int op, int uid, String p, String f, boolean ifDefault, boolean async, String msg, boolean stack) {
+    public SyncNotedAppOp noteProxyOperation(int op, android.content.AttributionSource src, boolean async, String msg, boolean stack, boolean skipProxy) {
+        int uid = src.getUid();
+        String p = src.getPackageName(), f = src.getAttributionTag();
+        int m = /* the shell, which comes in the name of the app that runs */ uid < 10000 ? AppOpsManager.MODE_ALLOWED : checkOperation(op, uid, p);
+        return new SyncNotedAppOp(m, op, f, p);
+    }
+    public SyncNotedAppOp startOperation(IBinder t, int op, int uid, String p, String f, boolean ifDefault, boolean async, String msg, boolean stack, int attrFlags, int chainId) {
         int m = checkOperation(op, uid, p);
         if (m == 0 || ifDefault && m == AppOpsManager.MODE_DEFAULT) {
             boolean first;
             synchronized (this) { first = busy.merge(p + " " + op, 1, Integer::sum) == 1; }
-            if (first) tell(IAppOpsActiveCallback.class, op, p, e -> ((IAppOpsActiveCallback) e).opActiveChanged(op, uid, p, true));
+            if (first) tell(IAppOpsActiveCallback.class, op, p, e -> ((IAppOpsActiveCallback) e).opActiveChanged(op, uid, p, f, true, attrFlags, chainId));
         }
-        return m;
+        return new SyncNotedAppOp(m, op, f, p);
     }
     public void finishOperation(IBinder t, int op, int uid, String p, String f) {
         boolean last;
         synchronized (this) { Integer n = busy.get(p + " " + op); if (n == null) return; last = n == 1; if (last) busy.remove(p + " " + op); else busy.put(p + " " + op, n - 1); }
-        if (last) tell(IAppOpsActiveCallback.class, op, p, e -> ((IAppOpsActiveCallback) e).opActiveChanged(op, uid, p, false));
+        if (last) tell(IAppOpsActiveCallback.class, op, p, e -> ((IAppOpsActiveCallback) e).opActiveChanged(op, uid, p, f, false, 0, 0));
     }
     public synchronized boolean isOperationActive(int op, int uid, String p) { return busy.containsKey(p + " " + op); }
     public int permissionToOpCode(String s) { return AppOpsManager.permissionToOpCode(s); }

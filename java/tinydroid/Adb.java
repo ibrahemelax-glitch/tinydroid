@@ -420,7 +420,7 @@ final class Adb {
             case "package": case "packages": {
                 List<Apps.App> l = known();
                 l.sort((x, y) -> x.pkg.compareTo(y.pkg));
-                if (!f.contains("-3") && !f.contains("-d") && "android".contains(filter)) o.append("package:").append(f.contains("-f") ? "/system/framework/framework-res.apk=" : "").append("android").append(f.contains("--show-versioncode") ? " versionCode:30" : "").append(f.contains("-U") ? " uid:1000" : "").append('\n');
+                if (!f.contains("-3") && !f.contains("-d") && "android".contains(filter)) o.append("package:").append(f.contains("-f") ? "/system/framework/framework-res.apk=" : "").append("android").append(f.contains("--show-versioncode") ? " versionCode:32" : "").append(f.contains("-U") ? " uid:1000" : "").append('\n');
                 if (!f.contains("-d")) for (Apps.App a : l) {
                     if (f.contains("-3") && a.system || f.contains("-s") && !a.system || !a.pkg.contains(filter)) continue;
                     o.append("package:").append(f.contains("-f") ? Bundles.base(a.file) + "=" : "").append(a.pkg).append(f.contains("--show-versioncode") ? " versionCode:" + a.code : "").append(f.contains("-U") ? " uid:" + Pm.UID : "").append(f.contains("-i") ? "  installer=" + Apps.from(a) : "").append('\n');
@@ -518,7 +518,7 @@ final class Adb {
                     android.view.WindowManagerGlobal g = android.view.WindowManagerGlobal.getInstance();
                     String no = Sys.robot();
                     if (no != null) w.println("  Views: " + no);
-                    else for (String x : g.getViewRootNames()) { android.view.View v = g.getRootView(x); if (v == null) continue; w.println("  WINDOW " + x); v.getViewRootImpl().dump("    ", null, w, null); }
+                    else for (String x : g.getViewRootNames()) { android.view.View v = g.getRootView(x); if (v == null) continue; w.println("  WINDOW " + x); v.getViewRootImpl().dump("    ", w); }
                     w.flush();
                     o.append("TASK ").append(Pm.get().app.packageName).append(" id=1\n  ACTIVITY ").append(cur).append(" pid=4321\n").append(b);
                     return 0;

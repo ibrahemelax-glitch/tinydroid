@@ -125,7 +125,7 @@ public final class Loads extends ContentProvider {
                 have = data != null ? new File(data).length() : 0;
                 c = (HttpURLConnection) new URL(url).openConnection();
                 c.setConnectTimeout(20000); c.setReadTimeout(20000);
-                c.setRequestProperty("User-Agent", "AndroidDownloadManager/11 (Linux; U; Android 11; Tinydroid Build/TINYDROID)");
+                c.setRequestProperty("User-Agent", "AndroidDownloadManager/12 (Linux; U; Android 12; Tinydroid Build/TINYDROID)");
                 c.setRequestProperty("Accept-Encoding", "identity");
                 if (head != null) for (String l : head.split("\n")) { int i = l.indexOf(':'); if (i > 0) c.setRequestProperty(l.substring(0, i).trim(), l.substring(i + 1).trim()); }
                 if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");

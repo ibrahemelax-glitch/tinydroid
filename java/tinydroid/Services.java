@@ -80,7 +80,7 @@ public final class Services {
             case "media_session": return Sys.implement(Stage.Manager.class);
             case "batteryproperties": return Sys.implement(Misc.Batt.class);
             case "notification": return Sys.implement(Notes.class);
-            case "android.security.keystore": return Sys.implement(Keys.class);
+            case "android.system.keystore2.IKeystoreService/default": return Sys.implement(Keys.class);
             case "auth": return Sys.implement(Small.Auth.class);
             case "media_router": return Sys.implement(Small.Routes.class);
             case "batterystats": return Sys.implement(Extra.Stats.class);
@@ -98,7 +98,7 @@ public final class Services {
             case "usagestats": return Sys.implement(Small.Usage.class);
             case "autofill": return Sys.implement(Small.Fill.class);
             case "restrictions": return Sys.implement(Small.Rules.class);
-            case "vibrator": return Sys.implement(Small.Shake.class);
+            case "vibrator_manager": return Sys.implement(Small.Shake.class);
             case "launcherapps": return Sys.implement(Pm.Starters.class);
             case "print": return Sys.implement(Paper.Manager.class);
             case "crossprofileapps": return Sys.implement(Small.Profiles.class);

@@ -68,7 +68,7 @@ public abstract class Jobs extends IJobScheduler.Stub {
             JobInfo i = j.i;
             android.net.Uri[] uris = null; String[] auths = null;
             synchronized (j.seen) { if (!j.seen.isEmpty()) { uris = j.seen.toArray(new android.net.Uri[0]); java.util.LinkedHashSet<String> a = new java.util.LinkedHashSet<>(); for (android.net.Uri u : uris) a.add(u.getAuthority()); auths = a.toArray(new String[0]); j.seen.clear(); } }
-            p = new JobParameters(back, i.getId(), i.getExtras(), i.getTransientExtras(), i.getClipData(), i.getClipGrantFlags(), !i.isPeriodic() && now() >= j.until, uris, auths, null);
+            p = new JobParameters(back, i.getId(), i.getExtras(), i.getTransientExtras(), i.getClipData(), i.getClipGrantFlags(), !i.isPeriodic() && now() >= j.until, false, uris, auths, null);
             try { s.startJob(p); } catch (RemoteException e) { h.post(() -> end(this, true)); }
         }
     }

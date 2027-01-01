@@ -20,22 +20,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  probe-sigs:
+  phase3:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install tools
+      - name: Install build and test tools
         run: |
           set -euo pipefail
           echo "TOOLS=$HOME/tinydroid-tools" >> "$GITHUB_ENV"
-          echo "OUT=$RUNNER_TEMP/phase3-sigs" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/phase3-sigs"
+          echo "OUT=$RUNNER_TEMP/phase3-out" >> "$GITHUB_ENV"
+          echo "FAILS=$RUNNER_TEMP/phase3-out/failures.txt" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/phase3-out"
+          : > "$RUNNER_TEMP/phase3-out/failures.txt"
           APT="sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20"
           $APT update -q
-          $APT install -yq openjdk-17-jdk-headless python3 unzip curl e2fsprogs zip ca-certificates
+          $APT install -yq clang lld curl unzip python3 openjdk-17-jdk-headless e2fsprogs zip ca-certificates ffmpeg adb file xvfb openbox xdotool x11-utils x11-apps
+          rustc --version
+          cargo --version
+          javac -version
 
       - name: Cache API 32 image and SDK tools
         id: android
@@ -51,102 +56,189 @@ jobs:
         if: steps.android.outputs.cache-hit != 'true'
         run: bash tools/dev/setup.sh -y
 
-      - name: Probe API 32 fwstubs.jar & DEX signatures
+      - name: Fetch F-Droid test APKs (for tests/adb.sh)
+        run: bash tools/dev/fdroid.sh
+
+      - name: Cache Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-
+
+      - name: Build Java service layer and home.apk (tools/dev/java.sh)
+        id: java
         run: |
-          set -euo pipefail
-          CP="$TOOLS/fwstubs.jar:$TOOLS/android-12L/android.jar"
-          python3 - "$TOOLS/fwstubs.jar" "$OUT" <<'PY'
-          import glob, os, re, struct, subprocess, sys, zipfile
+          set +e
+          MAXERR=200 bash tools/dev/java.sh > "$OUT/java-build.txt" 2>&1
+          rc=$?
+          echo "JAVA_EXIT=$rc" >> "$OUT/java-build.txt"
+          ls -la target/tinydroid.dex target/home.apk image/system/framework/tinydroid.dex image/system/app/home.apk >> "$OUT/java-build.txt" 2>&1
+          cat "$OUT/java-build.txt"
+          if [ "$rc" -ne 0 ]; then echo "java.sh ($rc)" >> "$FAILS"; fi
+          echo "ok=$([ "$rc" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-          jar, out = sys.argv[1], sys.argv[2]
-          z = zipfile.ZipFile(jar)
-          names = sorted(n[:-6].replace("/", ".") for n in z.namelist() if n.endswith(".class"))
+      - name: Build tinydroid binary (quick profile)
+        id: build
+        if: steps.java.outputs.ok == 'true'
+        run: |
+          set +e
+          cargo build --profile quick -p tinydroid > "$OUT/rust-build.txt" 2>&1
+          rc=$?
+          echo "RUST_BUILD_EXIT=$rc" >> "$OUT/rust-build.txt"
+          tail -n 30 "$OUT/rust-build.txt"
+          if [ "$rc" -ne 0 ]; then echo "cargo-build ($rc)" >> "$FAILS"; fi
+          echo "ok=$([ "$rc" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-          # 1. List classes of interest
-          kw = re.compile(r"keystore2|keymint|security\.KeyStore|security\.keystore|Vibrator|IVibrator|ClientWindowFrames|SyncNotedAppOp|TetheringInterface|AndroidFuture|StorageVolume|SharedLibraryInfo|InputBindResult|InsetsSourceControl", re.I)
-          cls_list = [n for n in names if kw.search(n)]
-          open(os.path.join(out, "matching-classes.txt"), "w").write("\n".join(cls_list) + "\n")
+      - name: Boot Home headless and capture boot log & screenshot
+        if: steps.build.outputs.ok == 'true'
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/home-data"
+          timeout 45 target/quick/tinydroid --sys image --data "$RUNNER_TEMP/home-data" --log 4 --locale en-US \
+            --script "until Home 20000; wait 500; views; shot $OUT/home.png; mem" > "$OUT/boot-log.txt" 2>&1
+          rc=$?
+          echo "HOME_BOOT_EXIT=$rc" >> "$OUT/boot-log.txt"
+          if [ "$rc" -ne 0 ]; then echo "home-boot ($rc)" >> "$FAILS"; fi
+          if ! grep -q 'Drawn("Home' "$OUT/boot-log.txt"; then
+            echo "home-boot-not-drawn" >> "$FAILS"
+          fi
+          if grep -qE 'panicked|FATAL EXCEPTION|SIGSEGV' "$OUT/boot-log.txt"; then
+            echo "home-boot-crash" >> "$FAILS"
+          fi
+          tail -n 60 "$OUT/boot-log.txt"
+          ls -la "$OUT/home.png" 2>&1 || true
 
-          # 2. javap -p for exact targets
-          def jp(title, targets):
-              present = [t for t in targets if t in names]
-              missing = [t for t in targets if t not in names]
-              buf = [f"=== {title} (present={len(present)}, missing={missing}) ==="]
-              if present:
-                  r = subprocess.run(["javap", "-p", "-cp", jar + ":" + os.environ["TOOLS"] + "/android-12L/android.jar"] + present,
-                                     capture_output=True, text=True)
-                  buf.append(r.stdout)
-                  if r.stderr: buf.append("STDERR: " + r.stderr)
-              return "\n".join(buf) + "\n"
+      - name: Run tests/suite.sh
+        if: steps.build.outputs.ok == 'true'
+        run: |
+          set +e
+          LOGTO="$OUT/suite-full.log" bash tests/suite.sh > "$OUT/suite-results.txt" 2>&1
+          rc=$?
+          echo "SUITE_EXIT=$rc" >> "$OUT/suite-results.txt"
+          cat "$OUT/suite-results.txt"
+          if [ "$rc" -ne 0 ]; then echo "tests/suite.sh ($rc)" >> "$FAILS"; fi
 
-          ks_classes = [n for n in names if n.startswith(("android.system.keystore2.", "android.hardware.security.keymint.", "android.hardware.security.secureclock.", "android.security.KeyStore2", "android.security.KeyStoreSecurityLevel", "android.security.KeyStoreOperation", "android.security.keystore2."))]
-          # Exclude noisy $Default/$Stub$Proxy
-          ks_main = [n for n in ks_classes if not n.endswith(("$Default", "$Stub$Proxy")) and "Parcelable" not in n]
-          open(os.path.join(out, "keystore2-sigs.txt"), "w").write(jp("keystore2+keymint", ks_main))
+      - name: Run tests/adb.sh
+        if: steps.build.outputs.ok == 'true'
+        run: |
+          set +e
+          bash tests/adb.sh target/quick/tinydroid image > "$OUT/adb-results.txt" 2>&1
+          rc=$?
+          [ -f /tmp/adb.log ] && cp /tmp/adb.log "$OUT/adb-full.log"
+          echo "ADB_EXIT=$rc" >> "$OUT/adb-results.txt"
+          cat "$OUT/adb-results.txt"
+          if [ "$rc" -ne 0 ]; then echo "tests/adb.sh ($rc)" >> "$FAILS"; fi
 
-          misc_targets = [
-              "android.view.InsetsSourceControl",
-              "android.view.IWindow",
-              "android.view.DragEvent",
-              "android.view.InputChannel",
-              "android.view.ViewRootImpl",
-              "android.window.ClientWindowFrames",
-              "android.app.IApplicationThread",
-              "android.app.servertransaction.LaunchActivityItem",
-              "android.app.job.JobParameters",
-              "com.android.internal.view.IInputMethodClient",
-              "com.android.internal.view.InputBindResult",
-              "android.os.storage.StorageVolume",
-              "com.android.internal.app.IAppOpsService",
-              "android.app.SyncNotedAppOp",
-              "com.android.internal.app.IAppOpsNotedCallback",
-              "com.android.internal.app.IAppOpsActiveCallback",
-              "android.content.pm.SharedLibraryInfo",
-              "android.net.TetherStatesParcel",
-              "android.net.TetheringInterface",
-              "android.content.pm.IShortcutService",
-              "com.android.internal.infra.AndroidFuture",
-              "android.os.IVibratorManagerService",
-              "android.os.IVibratorManagerService$Stub",
-              "android.os.IVibratorService",
-              "android.os.IVibratorService$Stub",
-              "android.os.VibratorManager",
-              "android.os.SystemVibratorManager",
-              "android.os.CombinedVibration",
+      - name: Build Phase 3 report and enforce gate
+        if: always()
+        run: |
+          set +e
+          python3 - "$OUT" "$FAILS" <<'PY'
+          import os, re, sys
+          out, fails_path = sys.argv[1], sys.argv[2]
+          def rd(name):
+              p = os.path.join(out, name)
+              return open(p, encoding="utf-8", errors="replace").read().strip() if os.path.isfile(p) else "(missing)"
+          fails = rd("failures.txt")
+          java_txt = rd("java-build.txt")
+          boot_txt = rd("boot-log.txt")
+          suite_txt = rd("suite-results.txt")
+          adb_txt = rd("adb-results.txt")
+          suite_full = rd("suite-full.log")
+
+          # Extract targeted API 32 checks
+          key_lines = []
+          for pat in (
+              r"Suite: other scripts in Latin letters: .*",
+              r"Suite: letters of other scripts in ours: .*",
+              r"Suite: variable font axes: .*",
+              r"Suite: letters: .*",
+              r"Suite: keystore: .*",
+              r"Suite: a server that asks who comes: .*",
+              r"Suite: providers of security: .*",
+              r"Suite: shortcuts: .*",
+              r"Suite: ringtone and vibrator: .*",
+              r"Suite: services that a phone always has: .*",
+              r"Suite: exec: .*",
+              r"Suite: .*native.*: .*",
+              r"Suite: .*fonts.*: .*",
+          ):
+              for m in re.findall(pat, suite_full):
+                  key_lines.append(m)
+
+          # Also summarize adb ro.build.version.sdk
+          adb_lines = [l for l in adb_txt.splitlines() if "FAILED" in l or "ok," in l or "memory:" in l or "ADB_EXIT=" in l]
+          suite_summary = [l for l in suite_txt.splitlines() if "FAILED" in l or "ok," in l or "SUITE_EXIT=" in l or "panick" in l or "Crash" in l]
+          boot_summary = [l for l in boot_txt.splitlines() if any(k in l for k in ("Drawn(", "HOME_BOOT_EXIT=", "FATAL EXCEPTION", "panicked", "SIGSEGV", "Caused by", "NoClassDefFoundError", "NoSuchMethodError"))]
+
+          md = [
+              "# Android 12L (API 32) Phase 3 Verification Report",
+              "",
+              f"- Commit: `{os.environ.get('GITHUB_SHA', 'unknown')}`",
+              f"- Workflow run: `{os.environ.get('GITHUB_SERVER_URL', '')}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}`",
+              f"- Failures: `{fails or 'NONE'}`",
+              "",
+              "## Java Build (`tools/dev/java.sh`)",
+              "```text",
+              java_txt[-4000:],
+              "```",
+              "",
+              "## Headless `Home` Boot",
+              "```text",
+              "\n".join(boot_summary[-40:]) or "(no summary lines)",
+              "```",
+              "",
+              "## `tests/suite.sh` Summary",
+              "```text",
+              "\n".join(suite_summary[-80:]) or suite_txt[-2000:],
+              "```",
+              "",
+              "## `tests/adb.sh` Summary",
+              "```text",
+              "\n".join(adb_lines[-80:]) or adb_txt[-2000:],
+              "```",
+              "",
+              "## Explicit API 32 Checks (`suite-full.log`)",
+              "```text",
+              "\n".join(key_lines) or "(none matched)",
+              "```",
           ]
-          open(os.path.join(out, "misc-sigs.txt"), "w").write(jp("misc", misc_targets))
-
-          # 3. Also probe DEX strings for keystore2 service name, vibrator service name, security providers
-          def dex_strings(path):
-              b = open(path, "rb").read()
-              sz, off = struct.unpack_from("<II", b, 56)
-              res = []
-              for i in range(sz):
-                  so = struct.unpack_from("<I", b, off + i * 4)[0]
-                  p = so
-                  while b[p] & 0x80: p += 1
-                  p += 1
-                  end = b.index(0, p)
-                  res.append(b[p:end].decode("utf-8", "replace"))
-              return res
-
-          pat = re.compile(r"keystore2|IKeystoreService|AndroidKeyStore|vibrator_manager|IAppOpsService|security\.provider|BCWorkaround|KeyStore2|KeystoreResponse", re.I)
-          hits = {}
-          for dex in sorted(glob.glob("image/system/framework/classes*.dex")):
-              bn = os.path.basename(dex)
-              for s in dex_strings(dex):
-                  if pat.search(s) and len(s) < 160:
-                      hits.setdefault(s, set()).add(bn)
-          lines = [f"{s!r}: {sorted(hits[s])}" for s in sorted(hits) if not s.startswith("L")]
-          lines.append("--- class descriptors ---")
-          lines.extend(f"{s!r}: {sorted(hits[s])}" for s in sorted(hits) if s.startswith("L") and ("keystore" in s.lower() or "vibrator" in s.lower()))
-          open(os.path.join(out, "dex-strings.txt"), "w").write("\n".join(lines[:400]) + "\n")
-          print("DONE", len(cls_list), len(ks_main), len(misc_targets), len(lines))
+          text = "\n".join(md) + "\n"
+          open(os.path.join(out, "phase3-report.md"), "w", encoding="utf-8").write(text)
+          open(os.path.join(out, "test-results.txt"), "w", encoding="utf-8").write(
+              "=== SUITE ===\n" + suite_txt + "\n\n=== ADB ===\n" + adb_txt + "\n"
+          )
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as s:
+              s.write(text)
           PY
 
-      - name: Upload signature probe artifacts
+      - name: Upload Phase 3 report artifacts
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: api32-phase3-sigs
-          path: ${{ runner.temp }}/phase3-sigs/*
-          retention-days: 7
+          name: api32-phase3-report
+          path: |
+            ${{ runner.temp }}/phase3-out/phase3-report.md
+            ${{ runner.temp }}/phase3-out/java-build.txt
+            ${{ runner.temp }}/phase3-out/boot-log.txt
+            ${{ runner.temp }}/phase3-out/test-results.txt
+            ${{ runner.temp }}/phase3-out/failures.txt
+            ${{ runner.temp }}/phase3-out/rust-build.txt
+            ${{ runner.temp }}/phase3-out/suite-full.log
+            ${{ runner.temp }}/phase3-out/adb-full.log
+            ${{ runner.temp }}/phase3-out/home.png
+          retention-days: 14
+
+      - name: Fail job if any required check failed
+        if: always()
+        run: |
+          if [ -s "$FAILS" ]; then
+            echo "Phase 3 failures:"
+            cat "$FAILS"
+            exit 1
+          fi
+          echo "All Phase 3 required checks passed."

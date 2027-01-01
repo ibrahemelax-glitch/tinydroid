@@ -85,5 +85,19 @@ class Text {
                 () -> BitmapFactory.decodeByteArray(new byte[3], 2, 9), () -> c.drawVertices(Canvas.VertexMode.TRIANGLES, 60, new float[6], 0, null, 0, null, 0, null, 0, 0, p) };
             for (int i = 0; i < bad.length; i++) try { bad[i].run(); eq(i, "refused"); } catch (IndexOutOfBoundsException e) { }
         });
+        s.test("variable font axes", () -> {
+            File rf = new File("/system/fonts/Roboto-Regular.ttf");
+            Typeface reg = new Typeface.Builder(rf).setFontVariationSettings("'wght' 400, 'ital' 0").build();
+            Typeface bold = new Typeface.Builder(rf).setFontVariationSettings("'wght' 700, 'ital' 0").build();
+            Typeface ital = new Typeface.Builder(rf).setFontVariationSettings("'wght' 400, 'ital' 1").build();
+            eq(reg != null && bold != null && ital != null, true);
+            Paint p = new Paint(); p.setTextSize(48);
+            Bitmap br = Bitmap.createBitmap(160, 80, Bitmap.Config.ARGB_8888), bb = Bitmap.createBitmap(160, 80, Bitmap.Config.ARGB_8888), bi = Bitmap.createBitmap(160, 80, Bitmap.Config.ARGB_8888);
+            p.setTypeface(reg); new Canvas(br).drawText("Hello", 10, 60, p);
+            p.setTypeface(bold); new Canvas(bb).drawText("Hello", 10, 60, p);
+            p.setTypeface(ital); new Canvas(bi).drawText("Hello", 10, 60, p);
+            eq(br.sameAs(bb), false);
+            eq(br.sameAs(bi), false);
+        });
     }
 }

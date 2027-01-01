@@ -159,7 +159,7 @@ final class Radio {
             p.tetheredClients = new ArrayList<>();
             p.config = new TetheringConfigurationParcel(); p.config.subId = -1;
             p.config.tetherableUsbRegexs = p.config.tetherableWifiRegexs = p.config.tetherableBluetoothRegexs = p.config.legacyDhcpRanges = p.config.defaultIPv4DNS = p.config.provisioningApp = none; p.config.preferredUpstreamIfaceTypes = new int[0];
-            p.states = new TetherStatesParcel(); p.states.availableList = p.states.tetheredList = p.states.localOnlyList = p.states.erroredIfaceList = none; p.states.lastErrorList = new int[0];
+            p.states = new TetherStatesParcel(); p.states.availableList = p.states.tetheredList = p.states.localOnlyList = p.states.erroredIfaceList = new TetheringInterface[0]; p.states.lastErrorList = new int[0];
             c.onCallbackStarted(p);
         }
         private static void no(IIntResultListener l) throws RemoteException { l.onResult(TetheringManager.TETHER_ERROR_UNSUPPORTED); }

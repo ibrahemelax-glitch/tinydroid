@@ -4,6 +4,7 @@ package tinydroid;
 import android.content.*;
 import android.content.pm.*;
 import android.text.format.DateUtils;
+import com.android.internal.infra.AndroidFuture;
 import java.util.*;
 
 /** Shortcuts that an app makes for its icon: it finds them again as long as it runs. No home screen shows them, so their pictures are not kept. */
@@ -24,8 +25,8 @@ public abstract class Shortcuts extends IShortcutService.Stub {
     private void room(int more) { if (more > MOST) throw new IllegalArgumentException("Max number of dynamic shortcuts exceeded"); }
 
     // (the lists belong to the app: they are read before the lock is taken)
-    public boolean setDynamicShortcuts(String pkg, ParceledListSlice l, int user) { List<ShortcutInfo> n = list(l); room(n.size()); synchronized (this) { all.clear(); for (ShortcutInfo s : n) all.put(s.getId(), s); return true; } }
-    public boolean addDynamicShortcuts(String pkg, ParceledListSlice l, int user) { return add(list(l)); }
+    public AndroidFuture setDynamicShortcuts(String pkg, ParceledListSlice l, int user) { List<ShortcutInfo> n = list(l); room(n.size()); synchronized (this) { all.clear(); for (ShortcutInfo s : n) all.put(s.getId(), s); return AndroidFuture.completedFuture(true); } }
+    public AndroidFuture addDynamicShortcuts(String pkg, ParceledListSlice l, int user) { return AndroidFuture.completedFuture(add(list(l))); }
     private synchronized boolean add(List<ShortcutInfo> n) {
         HashSet<String> ids = new HashSet<>(all.keySet());
         for (ShortcutInfo s : n) ids.add(s.getId());
@@ -34,26 +35,27 @@ public abstract class Shortcuts extends IShortcutService.Stub {
         return true;
     }
     /** Makes room for itself: the one of the lowest rank goes. */
-    public synchronized void pushDynamicShortcut(String pkg, ShortcutInfo s, int user) {
+    public synchronized AndroidFuture pushDynamicShortcut(String pkg, ShortcutInfo s, int user) {
         ShortcutInfo n = kept(s), last = null;
         if (!all.containsKey(n.getId()) && all.size() >= MOST) { for (ShortcutInfo x : all.values()) if (last == null || x.getRank() >= last.getRank()) last = x; all.remove(last.getId()); }
         all.put(n.getId(), n);
+        return AndroidFuture.completedFuture(null);
     }
-    public boolean updateShortcuts(String pkg, ParceledListSlice l, int user) { return update(new ArrayList<Object>(l.getList())); }
+    public AndroidFuture updateShortcuts(String pkg, ParceledListSlice l, int user) { return AndroidFuture.completedFuture(update(new ArrayList<Object>(l.getList()))); }
     private synchronized boolean update(List<Object> l) {
         for (Object o : l) { ShortcutInfo s = (ShortcutInfo) o, old = all.get(s.getId()); if (old == null) continue; old.copyNonNullFieldsFrom(s); old.clearIcon(); old.setTimestamp(System.currentTimeMillis()); }
         return true;
     }
     private synchronized void away(Object[] ids) { for (Object i : ids) all.remove(i); }
-    public void removeDynamicShortcuts(String pkg, List ids, int user) { away(ids.toArray()); }
-    public void removeLongLivedShortcuts(String pkg, List ids, int user) { away(ids.toArray()); }
-    public synchronized void removeAllDynamicShortcuts(String pkg, int user) { all.clear(); }
+    public AndroidFuture removeDynamicShortcuts(String pkg, List ids, int user) { away(ids.toArray()); return AndroidFuture.completedFuture(null); }
+    public AndroidFuture removeLongLivedShortcuts(String pkg, List ids, int user) { away(ids.toArray()); return AndroidFuture.completedFuture(null); }
+    public synchronized AndroidFuture removeAllDynamicShortcuts(String pkg, int user) { all.clear(); return AndroidFuture.completedFuture(null); }
     /** Only a pinned one would stay to say that it is off. */
-    public void disableShortcuts(String pkg, List ids, CharSequence why, int res, int user) { away(ids.toArray()); }
-    public synchronized ParceledListSlice getShortcuts(String pkg, int which, int user) {
+    public AndroidFuture disableShortcuts(String pkg, List ids, CharSequence why, int res, int user) { away(ids.toArray()); return AndroidFuture.completedFuture(null); }
+    public synchronized AndroidFuture<ParceledListSlice> getShortcuts(String pkg, int which, int user) {
         ArrayList<ShortcutInfo> l = new ArrayList<>();
         if ((which & ShortcutManager.FLAG_MATCH_DYNAMIC) != 0) for (ShortcutInfo s : all.values()) l.add(s.clone(ShortcutInfo.CLONE_REMOVE_FOR_CREATOR));
-        return new ParceledListSlice<>(l);
+        return AndroidFuture.completedFuture(new ParceledListSlice<>(l));
     }
     public int getMaxShortcutCountPerActivity(String pkg, int user) { return MOST; }
     public int getRemainingCallCount(String pkg, int user) { return 10; }

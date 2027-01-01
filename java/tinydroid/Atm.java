@@ -544,7 +544,7 @@ public abstract class Atm extends IActivityTaskManager.Stub {
         if (t.state == NEW) {
             t.cfg = Boot.config();
             Boot.beside(t.info.applicationInfo);
-            x.addCallback(LaunchActivityItem.obtain(new Intent(t.intent), System.identityHashCode(t), t.info, new Configuration(Boot.config()), new Configuration(Boot.config()), Am.compat(), t.info.packageName, null, Am.PROC_TOP, t.icicle, null, t.results, null, true, null, t.token, null));
+            x.addCallback(LaunchActivityItem.obtain(new Intent(t.intent), System.identityHashCode(t), t.info, new Configuration(Boot.config()), new Configuration(Boot.config()), Am.compat(), t.info.packageName, null, Am.PROC_TOP, t.icicle, null, t.results, null, null, true, null, t.token, null, null, null, false));
             t.results = null;
         } else {
             stay = t.cfg != Boot.config() && !adapt(t, x);
@@ -610,7 +610,7 @@ public abstract class Atm extends IActivityTaskManager.Stub {
             b.cfg = Boot.config();
             Boot.beside(b.info.applicationInfo);
             ClientTransaction x = tx(b);
-            x.addCallback(LaunchActivityItem.obtain(new Intent(b.intent), System.identityHashCode(b), b.info, new Configuration(Boot.config()), new Configuration(Boot.config()), Am.compat(), b.info.packageName, null, Am.PROC_TOP, b.icicle, null, b.results, null, true, null, b.token, null));
+            x.addCallback(LaunchActivityItem.obtain(new Intent(b.intent), System.identityHashCode(b), b.info, new Configuration(Boot.config()), new Configuration(Boot.config()), Am.compat(), b.info.packageName, null, Am.PROC_TOP, b.icicle, null, b.results, null, null, true, null, b.token, null, null, null, false));
             b.results = null;
             x.setLifecycleStateRequest(PauseActivityItem.obtain());
             b.visible = true; b.back = false; b.state = PAUSED;

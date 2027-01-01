@@ -81,7 +81,7 @@ public abstract class Pm extends IPackageManager.Stub {
         a.flags |= ApplicationInfo.FLAG_INSTALLED;
         if ((a.targetSdkVersion < 28 || wants(p.usesLibraries) || wants(p.usesOptionalLibraries)) && new File(HTTP_JAR).exists()) {
             p.usesLibraryFiles = new String[] { HTTP_JAR };
-            p.usesLibraryInfos = new ArrayList<>(java.util.Arrays.asList(new SharedLibraryInfo(HTTP_JAR, null, null, HTTP, SharedLibraryInfo.VERSION_UNDEFINED, SharedLibraryInfo.TYPE_BUILTIN, new VersionedPackage("android", 0L), null, null)));
+            p.usesLibraryInfos = new ArrayList<>(java.util.Arrays.asList(new SharedLibraryInfo(HTTP_JAR, null, null, HTTP, SharedLibraryInfo.VERSION_UNDEFINED, SharedLibraryInfo.TYPE_BUILTIN, new VersionedPackage("android", 0L), null, null, false)));
         }
         a.seInfo = "default"; a.storageUuid = STORAGE;
         a.initForUser(0);

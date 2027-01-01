@@ -47,11 +47,14 @@ final class Small {
         public android.net.Uri[] getPinnedSlices(String pkg) { return new android.net.Uri[0]; }
         public int checkSlicePermission(android.net.Uri u, String pkg, String auth, int pid, int uid, String[] auto) { return uid == Pm.UID ? 0 : -1; }
     }
-    /** Nothing here can shake: whoever asks about effects gets an answer for each */
-    public abstract static class Shake extends IVibratorService.Stub {
-        public boolean hasVibrator() { return false; }
-        public int[] areEffectsSupported(int[] e) { int[] r = new int[e.length]; Arrays.fill(r, Vibrator.VIBRATION_EFFECT_SUPPORT_NO); return r; }
-        public boolean[] arePrimitivesSupported(int[] p) { return new boolean[p.length]; }
+    /** Nothing here can shake */
+    public abstract static class Shake extends IVibratorManagerService.Stub {
+        public int[] getVibratorIds() { return new int[0]; }
+        public VibratorInfo getVibratorInfo(int id) { return null; }
+        public boolean isVibrating(int id) { return false; }
+        public boolean registerVibratorStateListener(int id, IVibratorStateListener l) { return false; }
+        public boolean unregisterVibratorStateListener(int id, IVibratorStateListener l) { return false; }
+        public boolean setAlwaysOnEffect(int uid, String pkg, int id, CombinedVibration effect, VibrationAttributes attr) { return false; }
     }
     /** It never gets too warm here. */
     public abstract static class Heat extends IThermalService.Stub {

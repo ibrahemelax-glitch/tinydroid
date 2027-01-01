@@ -45,7 +45,7 @@ public abstract class Am extends IActivityManager.Stub {
             core.putString("time_12_24", Boot.hours());
             core.putInt("debug_view_attributes", 0);
             t.bindApplication(ai.processName, ai, ProviderInfoList.fromList(pm.providers()), test == null ? null : test.name, null, test == null ? null : test.args, test, test == null ? null : Sys.implement(Probe.Hand.class), 0, false, false, false, false,
-                new Configuration(Boot.config()), compat(), null, core, "unknown", null, null, new long[0]);
+                new Configuration(Boot.config()), compat(), null, core, "unknown", null, null, new long[0], null);
         } catch (RemoteException e) { throw new RuntimeException(e); }
         Boot.clock();
         Prefs.moved();
