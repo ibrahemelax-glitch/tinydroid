@@ -113,7 +113,7 @@ jobs:
           echo "HOME_BOOT_EXIT=$rc" >> "$OUT/boot-log.txt"
           ok=true
           if [ "$rc" -ne 0 ]; then echo "home-boot ($rc)" >> "$FAILS"; ok=false; fi
-          if ! grep -q 'Drawn("Home' "$OUT/boot-log.txt"; then
+          if ! grep -qF 'Drawn("id.tinydroid.home/id.tinydroid.home.Home"' "$OUT/boot-log.txt"; then
             echo "home-boot-not-drawn" >> "$FAILS"; ok=false
           fi
           if grep -qE 'panicked|FATAL EXCEPTION|SIGSEGV' "$OUT/boot-log.txt"; then

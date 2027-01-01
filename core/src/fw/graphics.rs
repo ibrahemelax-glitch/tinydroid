@@ -540,13 +540,13 @@ pub fn register(n: &mut Nats) {
     n.n("nResetDisplayListCanvas", |_, a| { *cv(a.j(0)) = Cv::recorder(a.i(4), a.i(5)); Ok(0) });
     n.n("nGetMaximumTextureWidth", |_, _| Ok(4096));
     n.n("nGetMaximumTextureHeight", |_, _| Ok(4096));
-    n.n("nFinishRecording", |_, a| { let mut v = cv(a.j(0)).rec.replace(vec![]).unwrap_or_default(); v.shrink_to_fit(); Ok(crate::handle(v)) });
+    n.n("nFinishRecording", |vm, a| { let mut v = cv(a.j(0)).rec.replace(vec![]).unwrap_or_default(); v.shrink_to_fit(); let mut n = node(a.j(2)).borrow_mut(); n.valid = true; crate::gfx::damage::replaced(&mut n, Rc::new(v), vm.ext.fw.screen.round); Ok(0) });
     n.n("nInsertReorderBarrier", |_, a| { cv(a.j(0)).emit(Op::Barrier(a.z(2))); Ok(0) });
     n.n("nDrawRenderNode", |_, a| { cv(a.j(0)).emit(Op::Node(node(a.j(2)).clone())); Ok(0) });
     n.n("nDrawTextureLayer", |_, a| { if let Some(t) = super::anim::vr::<Rc<RefCell<Tex>>>(a.j(2)) { cv(a.j(0)).emit(Op::Tex(t.clone())); } Ok(0) });
     n.n("nDrawWebViewFunctor", |_, _| Ok(0));
     n.n("nCallDrawGLFunction", |_, _| Ok(0));
-    n.n("nEnableZ", |_, _| Ok(0));
+    n.n("nEnableZ", |_, a| { cv(a.j(0)).emit(Op::Barrier(a.z(2))); Ok(0) });
 
     // ---- Paint (the non-text half) ----
     n.class("Landroid/graphics/Paint;");
@@ -922,7 +922,7 @@ pub fn register(n: &mut Nats) {
     n.n("nCreate", |_, _| Ok(crate::handle(Rc::new(RefCell::new(Node::new(""))))));
     n.n("nGetNativeFinalizer", |_, _| Ok(crate::finalizer::<Rc<RefCell<Node>>>()));
     n.n("nGetUniqueId", |_, a| Ok(nd(a).id));
-    n.n("nSetDisplayList", |vm, a| { let mut n = nd(a); n.valid = a.j(2) != 0; let ops = if n.valid { *unsafe { Box::from_raw(a.j(2) as usize as *mut Vec<Op>) } } else { vec![] }; crate::gfx::damage::replaced(&mut n, Rc::new(ops), vm.ext.fw.screen.round); Ok(0) });
+    n.n("nDiscardDisplayList", |vm, a| { let mut n = nd(a); n.valid = false; crate::gfx::damage::replaced(&mut n, Rc::new(vec![]), vm.ext.fw.screen.round); Ok(0) });
     n.n("nIsValid", |_, a| Ok(nd(a).valid as u64));
     for s in ["nOutput", "nRequestPositionUpdates", "nSetProjectBackwards", "nSetProjectionReceiver", "nSetUsageHint", "nClearStretch"] { n.n(s, |_, _| Ok(0)); }
     n.n("nGetUsageSize", |_, a| Ok(std::mem::size_of::<Node>() as u64 + nd(a).ops.len() as u64 * 64));
