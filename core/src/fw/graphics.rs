@@ -546,6 +546,7 @@ pub fn register(n: &mut Nats) {
     n.n("nDrawTextureLayer", |_, a| { if let Some(t) = super::anim::vr::<Rc<RefCell<Tex>>>(a.j(2)) { cv(a.j(0)).emit(Op::Tex(t.clone())); } Ok(0) });
     n.n("nDrawWebViewFunctor", |_, _| Ok(0));
     n.n("nCallDrawGLFunction", |_, _| Ok(0));
+    n.n("nEnableZ", |_, _| Ok(0));
 
     // ---- Paint (the non-text half) ----
     n.class("Landroid/graphics/Paint;");
@@ -923,7 +924,7 @@ pub fn register(n: &mut Nats) {
     n.n("nGetUniqueId", |_, a| Ok(nd(a).id));
     n.n("nSetDisplayList", |vm, a| { let mut n = nd(a); n.valid = a.j(2) != 0; let ops = if n.valid { *unsafe { Box::from_raw(a.j(2) as usize as *mut Vec<Op>) } } else { vec![] }; crate::gfx::damage::replaced(&mut n, Rc::new(ops), vm.ext.fw.screen.round); Ok(0) });
     n.n("nIsValid", |_, a| Ok(nd(a).valid as u64));
-    for s in ["nOutput", "nRequestPositionUpdates", "nSetProjectBackwards", "nSetProjectionReceiver", "nSetUsageHint"] { n.n(s, |_, _| Ok(0)); }
+    for s in ["nOutput", "nRequestPositionUpdates", "nSetProjectBackwards", "nSetProjectionReceiver", "nSetUsageHint", "nClearStretch"] { n.n(s, |_, _| Ok(0)); }
     n.n("nGetUsageSize", |_, a| Ok(std::mem::size_of::<Node>() as u64 + nd(a).ops.len() as u64 * 64));
     n.n("nGetAllocatedSize", |_, a| Ok(std::mem::size_of::<Node>() as u64 + nd(a).ops.len() as u64 * 64));
     macro_rules! prop { ($g:expr, $s:expr, $f:ident, F) => { n.n($g, |_, a| Ok(nd(a).$f.to_bits() as u64)); n.n($s, |_, a| { let mut n = nd(a); let v = a.f(2); let c = n.$f != v; n.$f = v; Ok(c as u64) }); };

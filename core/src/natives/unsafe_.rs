@@ -101,6 +101,9 @@ pub fn register(n: &mut Nats) {
         n.n("peekIntNative", |_, a| Ok(unsafe { (g(a.j(0), 4) as *const u32).read_unaligned() } as u64));
         n.n("peekLongNative", |_, a| Ok(unsafe { (g(a.j(0), 8) as *const u64).read_unaligned() }));
         n.n("peekByteArray", |vm, a| { unsafe { std::ptr::copy(g(a.j(0), a.i(4) as usize), arr(vm, a.r(2), a.i(3) as i64), a.i(4) as usize) } Ok(0) });
+        n.n("peekCharArray", peek_arr!(0, 2)); n.n("peekShortArray", peek_arr!(0, 2));
+        n.n("peekIntArray", peek_arr!(0, 4)); n.n("peekFloatArray", peek_arr!(0, 4));
+        n.n("peekLongArray", peek_arr!(0, 8)); n.n("peekDoubleArray", peek_arr!(0, 8));
     }
     n.class("Llibcore/io/Memory;");
     n.n("pokeByte", |_, a| { unsafe { *p(a.j(0)) = a.u(2) as u8 } Ok(0) });
@@ -108,9 +111,6 @@ pub fn register(n: &mut Nats) {
     n.n("pokeIntNative", |_, a| { unsafe { (p(a.j(0)) as *mut u32).write_unaligned(a.u(2)) } Ok(0) });
     n.n("pokeLongNative", |_, a| { unsafe { (p(a.j(0)) as *mut u64).write_unaligned(a.j(2) as u64) } Ok(0) });
     n.n("pokeByteArray", |vm, a| { unsafe { std::ptr::copy(arr(vm, a.r(2), a.i(3) as i64), p(a.j(0)), a.i(4) as usize) } Ok(0) });
-    n.n("peekCharArray", peek_arr!(0, 2)); n.n("peekShortArray", peek_arr!(0, 2));
-    n.n("peekIntArray", peek_arr!(0, 4)); n.n("peekFloatArray", peek_arr!(0, 4));
-    n.n("peekLongArray", peek_arr!(0, 8)); n.n("peekDoubleArray", peek_arr!(0, 8));
     n.n("pokeCharArray", poke_arr!(0, 2)); n.n("pokeShortArray", poke_arr!(0, 2));
     n.n("pokeIntArray", poke_arr!(0, 4)); n.n("pokeFloatArray", poke_arr!(0, 4));
     n.n("pokeLongArray", poke_arr!(0, 8)); n.n("pokeDoubleArray", poke_arr!(0, 8));

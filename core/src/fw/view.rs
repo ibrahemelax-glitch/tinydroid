@@ -814,6 +814,8 @@ pub fn register(n: &mut Nats) {
     n.n("nativeReparent", |_, a| { let mut s = sf(a.j(2)).borrow_mut(); if a.j(4) == 0 { s.dead = true; s.parent = None; } else { s.dead = false; s.parent = Some(Rc::downgrade(sf(a.j(4)))); } Ok(0) });
     n.n("nativeReparentChildren", |_, _| Ok(0));
     n.n("nativeMirrorSurface", |_, _| Ok(0));
+    n.n("nativeUpdateDefaultBufferSize", |_, _| Ok(0));
+    n.n("nativeGetTransformHint", |_, _| Ok(0));
     n.n("nativeGetPhysicalDisplayIds", |vm, _| Ok(vm.arr_longs(&[0]) as u64));
 
     n.class("Ltinydroid/Boards;");
@@ -954,7 +956,7 @@ pub fn register(n: &mut Nats) {
         let (c, d, f) = (std::mem::take(&mut p.cb), std::mem::take(&mut p.done), p.frame);
         let l = vm.ext.fw.main_looper as usize;
         if c != 0 { vm.ext.fw.loopers[l].cbs.push_back(Cb::Call(c, "Landroid/graphics/HardwareRenderer$FrameDrawingCallback;", "onFrameDraw(J)V", vec![f as u32, (f >> 32) as u32])); }
-        if d != 0 { vm.ext.fw.loopers[l].cbs.push_back(Cb::Call(d, "Landroid/graphics/HardwareRenderer$FrameCompleteCallback;", "onFrameComplete(J)V", vec![f as u32, (f >> 32) as u32])); }
+        if d != 0 { vm.ext.fw.loopers[l].cbs.push_back(Cb::Call(d, "Landroid/graphics/HardwareRenderer$FrameCompleteCallback;", "onFrameComplete()V", vec![])); }
         if c | d != 0 { wake_looper(vm, l as u32); }
         Ok(0)
     });
