@@ -336,6 +336,7 @@ pub fn register(n: &mut Nats) {
     });
     n.n("nativeRegisterGenericFamily", |_, _| Ok(0));
     n.n("nativeSetDefault", |vm, a| { vm.ext.fw.face = Some(face(a.j(0))); Ok(0) });
+    n.n("nativeForceSetStaticFinalField", |vm, a| { let name = vm.str_get(a.r(0)); let val = a.r(1); let c = vm.boot("Landroid/graphics/Typeface;"); let f = vm.static_by_name(c, &name); vm.static_set(f, val as u64); Ok(0) });
     n.n("nativeWarmUpCache", |_, _| Ok(0));
 
     fn fams(h: i64) -> &'static mut Vec<Rc<Font>> { unsafe { &mut *(h as usize as *mut Vec<Rc<Font>>) } }
@@ -361,14 +362,14 @@ pub fn register(n: &mut Nats) {
     n.n("nInitBuilder", |_, _| Ok(crate::handle(Axes::new())));
     n.n("nAddAxis", |_, a| { unsafe { &mut *(a.j(0) as usize as *mut Axes) }.push((a.u(2), a.f(3))); Ok(0) });
     n.n("nBuild", |vm, a| {
-        // builder, buffer, path, weight, italic, ttcIndex
+        // builder, buffer, path, localeList, weight, italic, ttcIndex
         let p = crate::natives::io::buf_ptr(vm, a.r(2));
         let n = vm.get_field(a.r(2), "capacity") as usize;
         let d: &'static [u8] = unsafe { std::slice::from_raw_parts(p, n) };
         vm.global(a.r(2));
         let s = if a.r(3) == 0 { String::new() } else { vm.str_get(a.r(3)) };
         let ax = *unsafe { Box::from_raw(a.j(0) as usize as *mut Axes) };
-        match font(vm, d, a.i(6).max(0) as usize, &s, Some(a.i(4) as u16), Some(a.z(5))) { Some(f) => { let mut f = varied(vm, f, &ax); if let Some(g) = Rc::get_mut(&mut f) { g.weight = a.i(4) as u16; } Ok(crate::handle(f)) } None => crate::natives::lang::err("Ljava/lang/IllegalArgumentException;", "Failed to create internal object. maybe invalid font data.") }
+        match font(vm, d, a.i(7).max(0) as usize, &s, Some(a.i(5) as u16), Some(a.z(6))) { Some(f) => { let mut f = varied(vm, f, &ax); if let Some(g) = Rc::get_mut(&mut f) { g.weight = a.i(5) as u16; g.italic = a.z(6); } Ok(crate::handle(f)) } None => crate::natives::lang::err("Ljava/lang/IllegalArgumentException;", "Failed to create internal object. maybe invalid font data.") }
     });
     n.n("nGetReleaseNativeFont", |_, _| Ok(crate::finalizer::<Rc<Font>>()));
     n.class("Landroid/graphics/fonts/Font;");
