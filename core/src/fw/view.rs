@@ -894,7 +894,7 @@ pub fn register(n: &mut Nats) {
 
     n.class("Landroid/graphics/HardwareRenderer;");
     n.n("nCreateRootRenderNode", |_, _| { let mut n = Node::new("root"); n.clip = false; Ok(crate::handle(Rc::new(RefCell::new(n)))) });
-    n.n("nCreateProxy", |_, a| Ok(crate::handle(Proxy { root: node(a.j(2)).clone(), surf: None, stopped: false, opaque: !a.z(0), cb: 0, done: 0, frame: 0, seen: vec![] })));
+    n.n("nCreateProxy", |_, a| Ok(crate::handle(Proxy { root: node(a.j(1)).clone(), surf: None, stopped: false, opaque: !a.z(0), cb: 0, done: 0, frame: 0, seen: vec![] })));
     n.n("nDeleteProxy", |vm, a| { let p = *unsafe { Box::from_raw(px(a.j(0))) }; unref_root(&p); vm.drop_global(p.cb); vm.drop_global(p.done); rt_schedule(vm); Ok(0) });
     n.n("nSetSurface", |vm, a| { let p = px(a.j(0)); unref_root(p); let h = native_of(vm, a.r(2), "mNativeObject"); p.surf = if h == 0 { None } else { Some(sf(h).clone()) }; Ok(0) });
     n.n("nSetOpaque", |_, a| { px(a.j(0)).opaque = a.z(2); Ok(0) });
@@ -902,7 +902,7 @@ pub fn register(n: &mut Nats) {
     n.n("nPause", |_, _| Ok(0));
     n.n("nLoadSystemProperties", |_, _| Ok(0));
     n.n("nIsDrawingEnabled", |_, _| Ok(1));
-    for s in ["disableVsync", "preload", "setupShadersDiskCache", "nRotateProcessStatsBuffer", "nSetProcessStatsBuffer", "nSetName", "nSetLightGeometry", "nSetLightAlpha", "nSetWideGamut", "nRegisterAnimatingRenderNode", "nRegisterVectorDrawableAnimator", "nInvokeFunctor", "nBuildLayer", "nPushLayerUpdate", "nCancelLayerUpdate", "nDetachSurfaceTexture", "nDestroyHardwareResources", "nTrimMemory", "nOverrideProperty", "nFence", "nStopDrawing", "nNotifyFramePending", "nDumpProfileInfo", "nAddRenderNode", "nRemoveRenderNode", "nDrawRenderNode", "nSetContentDrawBounds", "nSetPictureCaptureCallback", "nSetHighContrastText", "nHackySetRTAnimationsEnabled", "nSetDebuggingEnabled", "nSetIsolatedProcess", "nSetContextPriority", "nAllocateBuffers", "nSetForceDark", "nSetDrawingEnabled"] { n.n(s, |_, _| Ok(0)); }
+    for s in ["disableVsync", "preload", "isWebViewOverlaysEnabled", "setupShadersDiskCache", "nRotateProcessStatsBuffer", "nSetProcessStatsBuffer", "nSetName", "nSetSurfaceControl", "nSetLightGeometry", "nSetLightAlpha", "nSetColorMode", "nSetSdrWhitePoint", "nSetIsHighEndGfx", "nSetWideGamut", "nSetDisplayDensityDpi", "nInitDisplayInfo", "nRegisterAnimatingRenderNode", "nRegisterVectorDrawableAnimator", "nInvokeFunctor", "nBuildLayer", "nPushLayerUpdate", "nCancelLayerUpdate", "nDetachSurfaceTexture", "nDestroyHardwareResources", "nTrimMemory", "nOverrideProperty", "nFence", "nStopDrawing", "nNotifyFramePending", "nDumpProfileInfo", "nAddRenderNode", "nRemoveRenderNode", "nDrawRenderNode", "nSetContentDrawBounds", "nSetPictureCaptureCallback", "nSetASurfaceTransactionCallback", "nSetPrepareSurfaceControlForWebviewCallback", "nSetFrameCommitCallback", "nSetHighContrastText", "nHackySetRTAnimationsEnabled", "nSetDebuggingEnabled", "nSetIsolatedProcess", "nSetContextPriority", "nAllocateBuffers", "nSetForceDark", "nSetDrawingEnabled"] { n.n(s, |_, _| Ok(0)); }
     n.n("nGetRenderThreadTid", |_, _| Ok(1));
     n.n("nDestroy", |vm, a| { unref_root(px(a.j(0))); rt_schedule(vm); Ok(0) });
     n.n("nCreateTextureLayer", |_, _| Ok(super::anim::vh::<TexRc>(Rc::new(RefCell::new(Tex { alpha: 255, mode: SRC_OVER, ..Default::default() })))));
