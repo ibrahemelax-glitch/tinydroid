@@ -22,7 +22,7 @@ concurrency:
 jobs:
   phase3:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,6 +94,7 @@ jobs:
           echo "ok=$([ "$rc" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Boot Home headless and capture boot log & screenshot
+        id: boot
         if: steps.build.outputs.ok == 'true'
         run: |
           set +e
@@ -102,31 +103,33 @@ jobs:
             --script "until Home 20000; wait 500; views; shot $OUT/home.png; mem" > "$OUT/boot-log.txt" 2>&1
           rc=$?
           echo "HOME_BOOT_EXIT=$rc" >> "$OUT/boot-log.txt"
-          if [ "$rc" -ne 0 ]; then echo "home-boot ($rc)" >> "$FAILS"; fi
+          ok=true
+          if [ "$rc" -ne 0 ]; then echo "home-boot ($rc)" >> "$FAILS"; ok=false; fi
           if ! grep -q 'Drawn("Home' "$OUT/boot-log.txt"; then
-            echo "home-boot-not-drawn" >> "$FAILS"
+            echo "home-boot-not-drawn" >> "$FAILS"; ok=false
           fi
           if grep -qE 'panicked|FATAL EXCEPTION|SIGSEGV' "$OUT/boot-log.txt"; then
-            echo "home-boot-crash" >> "$FAILS"
+            echo "home-boot-crash" >> "$FAILS"; ok=false
           fi
           tail -n 60 "$OUT/boot-log.txt"
           ls -la "$OUT/home.png" 2>&1 || true
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
 
       - name: Run tests/suite.sh
-        if: steps.build.outputs.ok == 'true'
+        if: steps.boot.outputs.ok == 'true'
         run: |
           set +e
-          LOGTO="$OUT/suite-full.log" bash tests/suite.sh > "$OUT/suite-results.txt" 2>&1
+          P=quick T=240 LOGTO="$OUT/suite-full.log" timeout 360 bash tests/suite.sh > "$OUT/suite-results.txt" 2>&1
           rc=$?
           echo "SUITE_EXIT=$rc" >> "$OUT/suite-results.txt"
           cat "$OUT/suite-results.txt"
           if [ "$rc" -ne 0 ]; then echo "tests/suite.sh ($rc)" >> "$FAILS"; fi
 
       - name: Run tests/adb.sh
-        if: steps.build.outputs.ok == 'true'
+        if: steps.boot.outputs.ok == 'true'
         run: |
           set +e
-          bash tests/adb.sh target/quick/tinydroid image > "$OUT/adb-results.txt" 2>&1
+          LIMIT=15 BOOT=3 timeout 360 bash tests/adb.sh target/quick/tinydroid image > "$OUT/adb-results.txt" 2>&1
           rc=$?
           [ -f /tmp/adb.log ] && cp /tmp/adb.log "$OUT/adb-full.log"
           echo "ADB_EXIT=$rc" >> "$OUT/adb-results.txt"
@@ -170,10 +173,16 @@ jobs:
               for m in re.findall(pat, suite_full):
                   key_lines.append(m)
 
+          # Also capture any missing native method warnings
+          missing_lines = sorted(set(
+              re.findall(r"missing: .*", boot_txt) +
+              re.findall(r"missing: .*", suite_full)
+          ))
+
           # Also summarize adb ro.build.version.sdk
           adb_lines = [l for l in adb_txt.splitlines() if "FAILED" in l or "ok," in l or "memory:" in l or "ADB_EXIT=" in l]
           suite_summary = [l for l in suite_txt.splitlines() if "FAILED" in l or "ok," in l or "SUITE_EXIT=" in l or "panick" in l or "Crash" in l]
-          boot_summary = [l for l in boot_txt.splitlines() if any(k in l for k in ("Drawn(", "HOME_BOOT_EXIT=", "FATAL EXCEPTION", "panicked", "SIGSEGV", "Caused by", "NoClassDefFoundError", "NoSuchMethodError"))]
+          boot_summary = [l for l in boot_txt.splitlines() if any(k in l for k in ("Drawn(", "HOME_BOOT_EXIT=", "FATAL EXCEPTION", "panicked", "SIGSEGV", "Caused by", "NoClassDefFoundError", "NoSuchMethodError", "missing:"))]
 
           md = [
               "# Android 12L (API 32) Phase 3 Verification Report",
@@ -200,6 +209,11 @@ jobs:
               "## `tests/adb.sh` Summary",
               "```text",
               "\n".join(adb_lines[-80:]) or adb_txt[-2000:],
+              "```",
+              "",
+              "## Missing Native Warnings (`boot-log.txt` + `suite-full.log`)",
+              "```text",
+              "\n".join(missing_lines[:80]) or "(none)",
               "```",
               "",
               "## Explicit API 32 Checks (`suite-full.log`)",

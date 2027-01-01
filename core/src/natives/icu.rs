@@ -27,6 +27,10 @@ pub fn register(n: &mut Nats) {
     n.n("getIcuVersion", |vm, _| Ok(vm.str_new("68.2") as u64));
     n.n("getUnicodeVersion", |vm, _| Ok(vm.str_new("13.0") as u64));
     n.n("getTzdbVersion", |vm, _| Ok(vm.str_new("2021a") as u64));
+    n.class("Llibcore/icu/ICU;");
+    n.n("getCldrVersion", |vm, _| Ok(vm.str_new("38.1") as u64));
+    n.n("getIcuVersion", |vm, _| Ok(vm.str_new("68.2") as u64));
+    n.n("getUnicodeVersion", |vm, _| Ok(vm.str_new("13.0") as u64));
     n.class("Lcom/android/icu/util/CaseMapperNative;");
     fn turned(vm: &mut Vm, a: A, up: bool) -> NRes { let (s, l) = (vm.str_to16(a.r(0)), super::world::Tag::parse(&vm.str_get(a.r(1))).lang); let v = crate::casing::turn(&s, up, &l); if v == s { return Ok(a.r(0) as u64); } Ok(vm.str_utf16(&v) as u64) }
     n.n("toLowerCase(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", |vm, a| turned(vm, a, false));
